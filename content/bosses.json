@@ -1,0 +1,9 @@
+[
+  { "id": "cat", "name": "Cat Nap", "text": "A cat sleeps on your best part. That part pays nothing this round." },
+  { "id": "ants", "name": "Ant Parade", "text": "Ants carry off your money. Parts pay no money, and this win pays $3 less." },
+  { "id": "rain", "name": "Leaky Roof", "text": "Water makes the table slippery. The ball rolls 35% faster." },
+  { "id": "swap", "name": "Prank Wires", "text": "A prankster swapped your buttons. The left button moves the right flipper." },
+  { "id": "dark", "name": "Blown Fuse", "text": "The lights are out. Every Mult bonus is cut in half." },
+  { "id": "jam", "name": "Spilled Jam", "text": "Jam covers the bumpers. They bounce the ball half as hard." },
+  { "id": "vacuum", "name": "The Vacuum", "text": "A vacuum cleaner pulls the ball to the left. It switches on every 6 seconds." }
+]

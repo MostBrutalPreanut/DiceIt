@@ -1,0 +1,60 @@
+[
+  {
+    "idea": "The player builds a pinball machine, and that is clear on every screen",
+    "origin": "game",
+    "proposedBy": "owner"
+  },
+  {
+    "idea": "Hand-inked art with a brown outline and flat colour",
+    "origin": "reference",
+    "proposedBy": "owner",
+    "reference": "the owner's five pictures of tiny shops and rooms"
+  },
+  {
+    "idea": "Parts are tiny shops made out of everyday objects",
+    "origin": "reference",
+    "proposedBy": "claude",
+    "reference": "the owner's pictures of shops made from cans, cartons and bottles"
+  },
+  {
+    "idea": "A circus table",
+    "origin": "reference",
+    "proposedBy": "claude",
+    "reference": "the owner's picture of a wind-up circus music box"
+  },
+  {
+    "idea": "The table fills the screen, and a menu slides in over it and closes with one button",
+    "origin": "game",
+    "proposedBy": "owner"
+  },
+  {
+    "idea": "Pictures are never squished: a table is shown by a close-up of Big Boi and the parts nearby",
+    "origin": "game",
+    "proposedBy": "owner"
+  },
+  {
+    "idea": "Big Boi is a different animal on each table, and each one scores in its own way",
+    "origin": "game",
+    "proposedBy": "claude"
+  },
+  {
+    "idea": "A boss changes a rule of the table every third round, and beating it gives a sticker",
+    "origin": "game",
+    "proposedBy": "claude"
+  },
+  {
+    "idea": "A copy of a part raises that part a level",
+    "origin": "game",
+    "proposedBy": "claude"
+  },
+  {
+    "idea": "The ball rack, the rule cards and the buttons sit on the front of the machine",
+    "origin": "game",
+    "proposedBy": "claude"
+  },
+  {
+    "idea": "The lamps round Big Boi fill up as the score nears the goal",
+    "origin": "game",
+    "proposedBy": "claude"
+  }
+]

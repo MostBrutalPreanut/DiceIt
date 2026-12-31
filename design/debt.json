@@ -1,0 +1,26 @@
+[
+  {
+    "what": "Balance",
+    "shortcut": "The goals were set from a bot that plays at random spots. It wins about 1 run in 20. They need a person's playtest.",
+    "since": "2026-12-31",
+    "status": "open"
+  },
+  {
+    "what": "Sound and music",
+    "shortcut": "The sounds are made by code and nobody has listened to them yet.",
+    "since": "2026-12-31",
+    "status": "open"
+  },
+  {
+    "what": "Features of the old game that are not in this one",
+    "shortcut": "Nudge and tilt, undo, saved layouts, the test lab, the feedback form, changing the keys, the gems and decorations, and unlocking parts between runs.",
+    "since": "2026-12-31",
+    "status": "open"
+  },
+  {
+    "what": "Phones held sideways",
+    "shortcut": "The game runs there, but the text is small.",
+    "since": "2026-12-31",
+    "status": "open"
+  }
+]

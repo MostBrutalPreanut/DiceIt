@@ -1,0 +1,178 @@
+{
+ "names": [
+  {
+   "name": "Elias",
+   "source": "Hamilton and Mimno, 'Elias in the Lighthouse, Again? Diagnosing Low Diversity in LLM Stories', EMNLP 2026, as reported by Cornell"
+  },
+  {
+   "name": "Mara",
+   "source": "Hamilton and Mimno, 'Elias in the Lighthouse, Again? Diagnosing Low Diversity in LLM Stories', EMNLP 2026, as reported by Cornell"
+  },
+  {
+   "name": "Elara",
+   "source": "Hamilton and Mimno, 'Elias in the Lighthouse, Again? Diagnosing Low Diversity in LLM Stories', EMNLP 2026, as reported by Cornell"
+  }
+ ],
+ "motifs": [
+  {
+   "motif": "lighthouse",
+   "source": "Hamilton and Mimno, 'Elias in the Lighthouse, Again? Diagnosing Low Diversity in LLM Stories', EMNLP 2026, as reported by Cornell"
+  },
+  {
+   "motif": "keeper",
+   "source": "Hamilton and Mimno, 'Elias in the Lighthouse, Again? Diagnosing Low Diversity in LLM Stories', EMNLP 2026, as reported by Cornell"
+  },
+  {
+   "motif": "clockmaker",
+   "source": "Hamilton and Mimno, 'Elias in the Lighthouse, Again? Diagnosing Low Diversity in LLM Stories', EMNLP 2026, as reported by Cornell"
+  },
+  {
+   "motif": "baker",
+   "source": "Hamilton and Mimno, 'Elias in the Lighthouse, Again? Diagnosing Low Diversity in LLM Stories', EMNLP 2026, as reported by Cornell"
+  },
+  {
+   "motif": "fisherman",
+   "source": "Hamilton and Mimno, 'Elias in the Lighthouse, Again? Diagnosing Low Diversity in LLM Stories', EMNLP 2026, as reported by Cornell"
+  },
+  {
+   "motif": "librarian",
+   "source": "Hamilton and Mimno, 'Elias in the Lighthouse, Again? Diagnosing Low Diversity in LLM Stories', EMNLP 2026, as reported by Cornell"
+  },
+  {
+   "motif": "mayor",
+   "source": "Hamilton and Mimno, 'Elias in the Lighthouse, Again? Diagnosing Low Diversity in LLM Stories', EMNLP 2026, as reported by Cornell"
+  },
+  {
+   "motif": "conductor",
+   "source": "Hamilton and Mimno, 'Elias in the Lighthouse, Again? Diagnosing Low Diversity in LLM Stories', EMNLP 2026, as reported by Cornell"
+  },
+  {
+   "motif": "whisper",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "ember",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "shadow",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "crystal",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "elder",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "ancient",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "mystic",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "aether",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "lumin",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "nexus",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "void",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "echo",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "eternal",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "arcane",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "celestial",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "obsidian",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "twilight",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "starfall",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "moon",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "storm",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "frost",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "iron",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "silver",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "raven",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "thorn",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "glimmer",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "gloom",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "lantern",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "hollow",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "verdant",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "azure",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  },
+  {
+   "motif": "crimson",
+   "source": "memory: written from Claude's own knowledge of its habits, not sourced, and fitted to fantasy settings"
+  }
+ ]
+}

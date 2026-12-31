@@ -1,0 +1,18 @@
+[
+  { "id": "drink", "name": "Drink Fan", "n": { "more": 60 }, "text": "Drink parts pay {more}% more points." },
+  { "id": "snack", "name": "Snack Fan", "n": { "more": 60 }, "text": "Snack parts pay {more}% more points." },
+  { "id": "toy", "name": "Toy Fan", "n": { "more": 60 }, "text": "Toy parts pay {more}% more points." },
+  { "id": "garden", "name": "Garden Fan", "n": { "more": 60 }, "text": "Garden parts pay {more}% more points." },
+  { "id": "rainbow", "name": "Full Menu", "n": { "more": 50 }, "text": "All parts pay {more}% more points while the table holds a Drink, a Snack, a Toy and a Garden part." },
+  { "id": "early", "name": "Early Bird", "n": { "times": 10 }, "text": "The first part you hit with each ball pays {times} times its points." },
+  { "id": "tenth", "name": "Loyalty Card", "n": { "need": 10, "times": 5 }, "text": "Every tenth hit pays {times} times its points." },
+  { "id": "spare", "name": "Spare Ball", "n": { "balls": 1 }, "text": "You get {balls} more ball each round." },
+  { "id": "head", "name": "Head Start", "n": { "mult": 1 }, "text": "Each ball starts with {mult} more Mult." },
+  { "id": "crowd", "name": "Busy Table", "n": { "mult": 0.1 }, "text": "Each ball starts with {mult} more Mult for every part on the table." },
+  { "id": "long", "name": "Long Flippers", "n": { "more": 14 }, "text": "Your two main flippers are {more}% longer." },
+  { "id": "day", "name": "Late Closing", "n": { "secs": 20 }, "text": "The ball timer starts with {secs} more seconds." },
+  { "id": "savings", "name": "Savings Book", "n": { "per": 5, "cap": 5 }, "text": "After each round you earn $1 for every ${per} you hold, up to ${cap}." },
+  { "id": "coupon", "name": "Coupon Book", "n": { "less": 1 }, "text": "Every part costs ${less} less." },
+  { "id": "twin", "name": "Twin Launch", "n": { "balls": 2 }, "text": "The first launch of each round shoots {balls} balls." },
+  { "id": "belly", "name": "Big Belly", "n": { "times": 2 }, "text": "Every hit on Big Boi counts as {times} hits." }
+]

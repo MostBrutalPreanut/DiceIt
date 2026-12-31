@@ -1,1735 +1,568 @@
-import './style.css';
-import './ui/menu.css';
-import { callout, type CalloutKey } from './data/callouts';
-import { dialValue, footprint, isDecor, isInlay, packTag, PARTS, RITUAL_NAMES, wizardNeed, SHOP_IDS, type PartDef, type PartId, type PartInstance } from './data/parts';
-import { BOSS_EVERY, DECAL_IDS, DECAL_SLOTS, DECALS, KIND_NAMES, type DecalId, type DecalPick } from './data/decals';
-import { BIG_BOIS, BIG_BOI_FOR, defOn, type MachineId } from './data/bigboi';
-import { FINAL_ROUND } from './data/bosses';
-import { AudioFx } from './audio';
-import { Game, goalFor, parseRun, UPKEEP, type Arrangement, type GameEvent, type Payout, type RunSave } from './game/game';
-import type { ScoreEvent } from './game/scoring';
-import { Renderer, type DrawState } from './render/renderer';
-import type { Mood } from './render/props';
-import { FxOverlay } from './render/overlay';
-import { FACTORY, roleFill, themeById, THEMES, themeVars, type Theme } from './render/theme';
-import { onDecorSlot } from './sim/cabinet';
-import { DT, LANE_WALL_X, TABLE_W } from './sim/constants';
-import { canPlaceLedge, starterLayout } from './sim/layout';
-import { clampLedge, FLIPPER_PIVOTS, LEDGE, ledgeSeg } from './sim/table';
-import { Bot } from './sim/bot';
-import type { Input, SimEvent } from './sim/sim';
-import { bossCard, decalCard, fmt, HUD_TIPS, partCard, rarityChip, roleVar, statsLine } from './ui/html';
-import { applyBackdrop, chase, makeBulbs, MultDial, Odometer } from './ui/hud';
-import { DecalPicker } from './ui/decalPick';
-import { PrizePicker } from './ui/prizePick';
-import './ui/decalPick.css';
-import { Flyers, setFlyEffects } from './ui/flyers';
-import { Menu, type SavedRunInfo } from './ui/menu';
-import { keyLabel, loadSettings, saveSettings, type Settings } from './ui/settings';
-import { Scoreboard, sourceOfSave, type RunResult } from './ui/scoreboard';
-import { Attract } from './attract';
-import { around, Tutorial, TUTORIAL_KEY, type Box, type Step } from './ui/tutorial';
-import './ui/tutorial.css';
-import { discover, LIBRARY_KEY, LIBRARY_PARTS, ownedPartIds, partHint, parseLibrary, partKnown, decalKnown, LIBRARY_DECALS } from './data/library';
-import { silhouette } from './ui/silhouette';
-import './ui/library.css';
-import { countNames, Feedback, TOPICS, type TopicGroup } from './ui/feedback';
-import './ui/feedback.css';
+/** The screens: title, table choice, the game, the part book. Everything is drawn; there are no page elements. */
+import { backglass, paintBody, paintCabinet, paintDesk, CAB_H, CAB_W, GLASS, DISPLAY_BOX, FX, FY, px, py, THEME, UX, UY } from "./art/cabinet.ts";
+import { bossArt, boiFace, button, card, shutter, stall, steelBall, stickerArt } from "./art/extras.ts";
+import { cushion } from "./art/boi.ts";
+import { loadFonts } from "./art/fonts.ts";
+import { C, INK, line, oval, Pen, poly, rect } from "./art/ink.ts";
+import type { P } from "./art/ink.ts";
+import { KIND } from "./art/skirt.ts";
+import type { Kind } from "./art/skirt.ts";
+import { Sound } from "./audio.ts";
+import { Bot } from "./game/bot.ts";
+import { BOSSES, fillText, part, PARTS, partText, sticker, STICKERS, TABLES, topLevel, UI } from "./game/content.ts";
+import type { Rarity } from "./game/content.ts";
+import { ROUNDS, Run, TRAY } from "./game/run.ts";
+import type { Offer, Placed, Spare } from "./game/run.ts";
+import * as T from "./sim/table.ts";
+import { Live, partSprite } from "./ui/live.ts";
+import { View } from "./ui/view.ts";
 
-/** The developer's tools (the Machine & options drawer, the Test Lab) show only with ?dev in the address. */
-const DEV = new URLSearchParams(location.search).has('dev');
+type Screen = "title" | "choose" | "game" | "book";
+interface Carry { from: "offer" | "tray" | "table"; s: Spare; offer?: Offer; slot?: number; orig?: Placed; rot: number; sx: number; sy: number; moved: boolean; sticky: boolean; }
+interface Box { x: number; y: number; w: number; h: number; }
 
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const STORE = 'pinball-roguelite.run.v2';
-const SLOTS = 'pinball-roguelite.slots.v1';
-const THEME_KEY = 'pinball-roguelite.theme.v1';
-const store = {
-  get: (k: string) => { try { return localStorage.getItem(k); } catch { return null; } },
-  set: (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } },
-  del: (k: string) => { try { localStorage.removeItem(k); } catch { /* ignore */ } },
+const SAVE = "big-boi.run", BEST = "big-boi.best", SOUND = "big-boi.sound";
+const store = { get: (k: string): string | null => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k: string, v: string | null): void => { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch { /* private window: the run is simply not kept */ } } };
+const RARE: Record<Rarity, [string, string]> = { common: ["#fff3d9", "#7a5a4a"], uncommon: ["#bfe3a0", "#2f6b3a"], rare: ["#9fd0f5", "#235a92"], legendary: ["#ffcf4a", "#9a4a12"] };
+const RED: [string, string] = ["#ee5344", "#a92f35"], GREEN: [string, string] = ["#74bd55", "#3f7d42"], BLUE: [string, string] = ["#4a9ade", "#2a6098"], GOLD: [string, string] = ["#fbc13a", "#b9741c"], GREY: [string, string] = ["#c9bfb6", "#8a7d76"];
+
+await loadFonts();
+const v = new View(document.getElementById("game")!), snd = new Sound(), c = v.c, p = v.pen;
+let screen: Screen = "title", run = demo("street"), live = new Live(v, run), bot: Bot | null = new Bot(run, 0.8, 11);
+let carry: Carry | null = null, picked: number = 0, pause = false, ask = false, toast = { text: "", t: 9 }, clock = 0, charge = -1, wonAt = 0, bookTab = 0, bookPick = "", choice = 0, back: Screen = "title", hint = { placed: false, bought: false, flips: 0 };
+const best = (): Record<string, number> => { try { return JSON.parse(store.get(BEST) ?? "{}") as Record<string, number>; } catch { return {}; } };
+{ const s = store.get(SOUND); if (s) { snd.fxOn = s[0] === "1"; snd.musicOn = s[1] === "1"; } }
+
+/** The table on the title screen, played by the bot. */
+function demo(table: string): Run {
+  const r = new Run(table, 4242);
+  r.tray = []; Object.defineProperty(r, "goal", { get: () => 250000 });
+  const set: Record<string, [string, number, number, number][]> = {
+    street: [["soda", 5.2, 12, 0], ["octo", 25.8, 12.4, 0], ["gumball", 6, 20.6, 0], ["cake", 25, 21, 0], ["tea", 15.5, 23.6, 0]],
+    night: [["noodle", 5.2, 12, 0], ["steamer", 25.8, 12.4, 0], ["boba", 6, 20.6, 0], ["octo", 25, 21, 0], ["lamp", 15.5, 23, 0]],
+    circus: [["jack", 5.2, 12, 0], ["ferris", 25.8, 12.4, 0], ["rocket", 6, 20.6, 0], ["piggy", 25, 21, 0], ["domino", 15.5, 23.6, 0]],
+  };
+  for (const [id, x, y, rot] of set[table]!) r.put({ id, level: 1, grown: 0, paid: 0 }, x, y, rot);
+  r.startRound(); r.boss; return r;
+}
+function go(s: Screen): void { screen = s; v.stale = true; picked = 0; carry = null; pause = false; ask = false; tug = null; }
+function start(table: string): void { run = new Run(table); live = new Live(v, run); bot = null; snd.table = table; hint = { placed: false, bought: false, flips: 0 }; shopOpen = false; shopK = 0; intro = false; introFor = 0; store.set(SAVE, run.save()); go("game"); snd.fanfare(); }
+function toTitle(table = run.table): void { run = demo(table); live = new Live(v, run); bot = new Bot(run, 0.8, 11); go("title"); }
+const say = (text: string): void => { toast = { text, t: 0 }; };
+const save = (): void => { if (bot === null) store.set(SAVE, run.save()); };
+
+// ---------- painted scenery ----------
+const cabSprite = (id: string, k = 1, glass = true): ReturnType<View["sprite"]> => v.sprite(`cab/${id}/${k}/${glass}`, CAB_W, CAB_H + 10, 0, 0, (q) => paintCabinet(q, id, glass), { k, seed: 3 });
+function cabAt(): { x: number; y: number; k: number } { const L = v.lay; return screen === "title" && !L.portrait ? { x: L.w - 806, y: 0, k: 1 } : L.cab; }
+function paintBack(): void {
+  const b = v.b, L = v.lay, id = run.table, at = cabAt(), desk = screen === "choose" || screen === "book" || (screen === "title" && !L.portrait);
+  b.setTransform(1, 0, 0, 1, 0, 0);
+  const w = v.bg.width / v.S, h = v.bg.height / v.S; b.setTransform(v.S, 0, 0, v.S, 0, 0); if (desk) paintDesk(new Pen(b, 4), id, w, h); else { b.fillStyle = THEME[id]!.cab; b.fillRect(0, 0, w, h); }
+  if (screen === "choose" || screen === "book") return;
+  b.setTransform(v.S * at.k, 0, 0, v.S * at.k, v.ox + at.x * v.S, v.oy + at.y * v.S);
+  if (desk) { v.blit(cabSprite(id), 0, 0, { to: b }); return; }
+  // the machine fills the screen: its body and its backglass run out to both edges
+  const x0 = -(at.x + v.ox / v.S) / at.k, ext = Math.max(0, GLASS.x - 14 - x0), q = new Pen(b, 5);
+  if (ext > 4) paintBody(q, id, x0, CAB_W - x0, CAB_H + 20);
+  v.blit(cabSprite(id, at.k, false), 0, 0, { to: b }); backglass(q, id, ext > 4 ? ext : 0);
+}
+
+// ---------- widgets ----------
+function press(id: string, x: number, y: number, w: number, h: number, text: string, col: [string, string], act: () => void, o: { size?: number; off?: boolean; sub?: string } = {}): void {
+  const z = { id, x, y: y - 4, w, h: h + 6, act: () => { if (o.off) { snd.no(); return; } snd.click(); act(); } }, over = v.zone(z) && !carry, down = over && v.mouse.down, k = o.off ? GREY : col;
+  v.blit(v.sprite(`btn/${w}/${h}/${k[0]}/${down ? 1 : 0}`, w + 24, h + 34, 10, 14, (q) => button(q, w, h, k[0], k[1], down)), x, y + (over && !down ? -2 : 0));
+  const ty = y + (h - 2) / 2 + (down ? 5 : over ? -2 : 0), size = o.size ?? Math.min(30, h * 0.42);
+  v.title(text, x + w / 2, ty - (o.sub ? 9 : 0), size, C.white, { max: w - 28 }); if (o.sub) v.label(o.sub, x + w / 2, ty + 16, 15, C.white, "center");
+}
+const paper = (x: number, y: number, w: number, h: number, color: string, pin?: string): void => v.blit(v.sprite(`paper/${w}/${h}/${color}/${pin ?? ""}`, w + 20, h + 26, 8, 12, (q) => card(q, w, h, color, pin ? { pin } : {})), x, y);
+const coin = (x: number, y: number, r: number): void => v.blit(v.sprite(`coin/${r}`, r * 2 + 10, r * 2 + 10, r + 5, r + 5, (q) => { q.draw(oval(2, 3, r), { fill: "#b9741c", w: 2.4 }).draw(oval(0, 0, r), { fill: C.gold, hi: r * 0.2, w: 2.4 }).draw(oval(0, 0, r * 0.7), { fill: "#ffd45c", w: 1.4 }).text("$", 0, r * 0.08, r * 1.05, C.brown); }), x, y);
+const chip = (x: number, y: number, kind: Kind, size = 12): number => { const t = kind.toUpperCase(), w = size * 0.86 * t.length + 14; v.blit(v.sprite(`chip/${kind}/${size}`, w + 6, size + 12, 3, 3, (q) => { q.draw(rect(0, 0, w, size + 5, 6), { fill: KIND[kind].main, w: 1.8 }); }), x, y); v.title(t, x + w / 2, y + (size + 5) / 2 + 0.8, size * 0.88, C.white, { ow: 2.6 }); return w; };
+const stick = (id: string, x: number, y: number, k = 1, rot = 0): void => v.blit(v.sprite(`stk/${id}`, 110, 110, 52, 52, (q) => stickerArt(q, id, ["#ffd9c2", "#cfeadd", "#ffe9a8", "#d5dcf7"][id.length % 4]!), { k: 1.3 }), x, y, { sx: k, rot });
+const face = (x: number, y: number, k: number): void => v.blit(v.sprite(`face/${run.table}`, 150, 160, 75, 140, (q) => boiFace(q, run.table)), x, y, { sx: k });
+const boss = (id: string, x: number, y: number, k: number): void => v.blit(v.sprite(`boss/${id}`, 130, 130, 65, 65, (q) => bossArt(q, id)), x, y, { sx: k });
+const icon = (id: string, x: number, y: number, k: number, level = 1): void => v.blit(partSprite(v, id, { level, step: id === "jack" ? 1 : id === "boba" ? 5 : 0, rot: id === "ketchup" ? 14 : 0 }), x, y, { sx: k });
+const money = (n: number): string => (n < 0 ? `-$${-n}` : `$${n}`);
+/** The size a part's picture needs so that all of them fill a shelf alike. */
+const fit = (id: string): number => ({ jack: 0.72, boba: 0.82, soda: 0.88, ferris: 0.88, lamp: 0.95, eraser: 1.05, domino: 0.95, ketchup: 1.05, flipper: 1.05 })[id] ?? 0.92;
+
+function bubble(x: number, y: number, w: number, text: string, tip: P): void {
+  const h = 74, bob = Math.sin(clock * 4) * 3; y += bob;
+  p.draw(poly([[x + w / 2 - 18, y + (tip[1] > y ? h - 6 : 6)], [x + w / 2 + 18, y + (tip[1] > y ? h - 6 : 6)], [tip[0], tip[1] + bob]]), { fill: C.white, w: 3 });
+  v.blit(v.sprite(`bub/${w}`, w + 16, h + 16, 6, 6, (q) => { q.draw(rect(0, 0, w, h, 16), { fill: C.white, w: 3 }); }), x, y);
+  v.para(text, x + 16, y + 9, w - 32, h - 18, 19, INK, { center: true, middle: true });
+}
+
+// ---------- the title ----------
+const has0 = (): boolean => store.get(SAVE) !== null;
+function drawTitle(): void {
+  const L = v.lay, cx = L.portrait ? L.w / 2 : (L.w - 806) / 2 - 2, y0 = L.portrait ? 8 : has0() ? 44 : 66;
+  const logo = v.sprite("logo", 800, 540, 400, 60, (q) => {
+    const word = (t: string, x: number, y: number, s: number, col: string, rot: number): void => { for (let i = 16; i >= 0; i -= 2) q.text(t, x + i * 0.35, y + i, s, INK, { outline: INK, ow: 30, rot }); for (let i = 12; i >= 2; i -= 2) q.text(t, x + i * 0.3, y + i, s, "#a92f35", { rot }); q.text(t, x, y, s, col, { outline: INK, ow: 12, rot }).text(t, x, y, s, col, { rot }); };
+    word("BIG", -120, 118, 178, "#ffcb3d", -0.05); word("BOI", 70, 292, 206, C.white, -0.05);
+    q.at(222, 206, () => { boiFace(q, "street"); }, 0.06, 1.3);
+    q.at(-292, 330, () => { q.c.drawImage(partSprite(v, "soda").cv, -100, -150, 200, 210); }, -0.08, 0.8);
+    q.draw(poly([[-300, 392], [300, 372], [280, 402], [304, 432], [-296, 452], [-276, 422]]), { fill: C.teal, hi: 4, sh: 5, w: 4 }); q.text(UI.tagline, 2, 413, 27, C.white, { outline: INK, ow: 7, rot: -0.033, max: 520 });
+  });
+  v.blit(logo, cx, y0, { sx: 1 + Math.sin(clock * 2) * 0.006 });
+  const has = has0(), bw = 400, bx = cx - bw / 2; let y = L.portrait ? (L.apron.y + 82 + L.h - (has ? 252 : 156)) / 2 : y0 + 500;
+  const buttons: [string, string, [string, string], () => void][] = [];
+  if (has) buttons.push(["resume", UI.resume, GREEN, () => { const r = Run.load(store.get(SAVE)!); if (r) { run = r; live = new Live(v, run); bot = null; snd.table = run.table; hint = { placed: true, bought: true, flips: 9 }; shopOpen = run.round > 1; shopK = 0; intro = false; introFor = 0; go("game"); } else { store.set(SAVE, null); } }]);
+  buttons.push(["new", UI.newGame, RED, () => { if (has) ask = true; else go("choose"); }]);
+  for (const [id, t, col, act] of buttons) { press(id, bx, y, bw, 82, t, col, act, { size: 34 }); y += 96; }
+  press("book", bx, y, 194, 60, UI.parts, BLUE, () => { back = "title"; go("book"); }, { size: 20 }); press("sound", bx + 206, y, 194, 60, UI.settings, GOLD, () => { pause = true; }, { size: 20 });
+  if (!L.portrait) ["toaster", "boba", "octo", "cake", "camera", "gumball", "plant", "mushroom"].forEach((id, i) => { const gap = (cx * 2) / 8; if (!has || i < 2 || i > 5) icon(id, gap * (i + 0.5), 862 - Math.max(0, Math.sin(clock * 3 - i * 0.7)) * 9, fit(id)); });
+}
+
+// ---------- choosing a table ----------
+const CAST: Record<string, [string, string, string, string]> = { street: ["soda", "toaster", "mushroom", "octo"], night: ["noodle", "boba", "tea", "camera"], circus: ["jack", "ferris", "rocket", "gumball"] };
+/** A window onto the middle of a table, at its own size: Big Boi and the parts round him. */
+function closeUp(q: Pen, id: string, x: number, y: number, w: number, h: number, k: number): void {
+  const s = rect(x, y, w, h, 8), cv = cabSprite(id, k), bx = FX + px(T.BOI.x), by = FY + py(T.BOI.y) - 22;
+  q.within(s, () => { q.at(x + w / 2, y + h / 2, () => {
+    q.c.drawImage(cv.cv, -bx, -by, cv.w, cv.h);
+    // the parts stand where this window shows them whole
+    const far = Math.min(12.4, w / 2 / k / UX - 2.7), wide = w / h > 1.35, spots: P[] = wide ? [[-Math.min(7.6, far), -2.2], [Math.min(7.6, far), -2.2], [-far, 1.6], [far, 1.6]] : [[-far, -2.4], [far, -2.4], [-far + 0.5, 6.6], [far - 0.5, 6.6]];
+    const all = [...CAST[id]!.map((p2, m): [string, number, number] => [p2, ...spots[m]!]).map(([p2, dx, dy]) => ({ dy, f: () => q.at(px(T.BOI.x + dx), py(T.BOI.y + dy), () => q.c.drawImage(partSprite(v, p2, { step: p2 === "jack" ? 1 : p2 === "boba" ? 5 : 0 }).cv, -100, -150, 200, 210)) })), { dy: 0, f: () => q.at(px(T.BOI.x), py(T.BOI.y), () => { cushion(q, id, false); q.at(0, -6, () => boiFace(q, id)); }) }].sort((a, b) => a.dy - b.dy);
+    q.c.translate(FX - bx, FY - by); for (const a of all) a.f();
+  }, 0, k); });
+  q.ink(s, 3);
+}
+function drawChoose(): void {
+  const L = v.lay, n = TABLES.length, P2 = L.portrait, gap = P2 ? 22 : 30, pw = P2 ? Math.min(1100, L.w - 40) : Math.round((Math.min(1720, L.w - 60) - gap * 2) / 3), ph = P2 ? Math.round((L.h - 124) / 3 - gap) : 748, x0 = P2 ? (L.w - pw) / 2 : (L.w - pw * 3 - gap * 2) / 2, top = P2 ? 108 : 124;
+  press("back", 24, 22, 130, 56, UI.back, GOLD, () => go("title"), { size: 20 });
+  v.title(UI.choose, L.w / 2 + (P2 ? 70 : 0), 54, P2 ? 44 : 56, C.yellow);
+  for (let i = 0; i < n; i++) {
+    const t = TABLES[i]!, x = P2 ? x0 : x0 + i * (pw + gap), y = top + (P2 ? i * (ph + gap) : 0), on = v.zone({ id: `t${i}`, x, y, w: pw, h: ph, act: () => { snd.click(); start(t.id); } });
+    if (on) choice = i;
+    const lift = choice === i && !v.mouse.touch ? -7 : 0, side = P2 && ph < 470, textH = P2 ? 236 : 262, sh = side ? ph - 28 : ph - 28 - textH, sw = side ? Math.round(pw * 0.46) : pw - 28;
+    v.blit(v.sprite(`pick/${t.id}/${pw}/${ph}`, pw + 30, ph + 40, 10, 16, (q) => { card(q, pw, ph, C.paper); closeUp(q, t.id, 14, 14, sw, sh, side ? 1.1 : P2 ? Math.max(1.2, sw / 640) : 1.12); }), x, y + lift);
+    const tx = side ? x + sw + 34 : x + 26, tw = side ? pw - sw - 58 : pw - 52, ty = side ? y + lift + 14 : y + lift + sh + 14, low = side ? y + lift + ph - 94 : ty + textH - 82;
+    v.title(t.name.toUpperCase(), tx, ty + 36, P2 ? 38 : 32, THEME[t.id]!.cab, { align: "left", max: tw });
+    const top1 = best()[t.id]; if (top1) v.label(`${UI.best}: ${top1.toLocaleString("en-US")}`, side ? tx : tx + tw, side ? low - 22 : ty + 38, P2 ? 20 : 14, "#8b5a4a", side ? "left" : "right");
+    v.para(fillText(t), tx, ty + 64, tw, side ? 130 : P2 ? 92 : 100, P2 ? 26 : 20);
+    press(`play${i}`, tx, low, tw, 70, UI.playTable, choice === i ? RED : GOLD, () => start(t.id), { size: 28 });
+  }
+}
+
+// ---------- the part book ----------
+function drawBook(): void {
+  const L = v.lay, m = 30, tabs = [UI.partsTab, UI.stickersTab, UI.bossTab];
+  press("back", 24, 22, 130, 56, UI.back, GOLD, () => go(back), { size: 20 });
+  tabs.forEach((t, i) => press(`tab${i}`, (L.portrait ? 176 : 520) + i * 226, 22, 212, 56, t, bookTab === i ? RED : BLUE, () => { bookTab = i; bookPick = ""; }, { size: 20 }));
+  const list = bookTab === 0 ? PARTS.map((d) => d.id) : bookTab === 1 ? STICKERS.map((s) => s.id) : BOSSES.map((b) => b.id), P2 = L.portrait, cols = P2 ? (bookTab === 2 ? 3 : 4) : bookTab === 0 ? 9 : bookTab === 1 ? 8 : 7, dh = P2 ? (bookTab === 0 ? 480 : 260) : 190, cw = (L.w - m * 2) / cols, rows = Math.ceil(list.length / cols), ch = Math.min(P2 ? (bookTab === 2 ? 330 : 260) : bookTab === 0 ? 196 : bookTab === 1 ? 300 : 460, (L.h - 126 - dh) / rows);
+  if (!bookPick) bookPick = list[0]!;
+  list.forEach((id, i) => {
+    const x = m + (i % cols) * cw + 5, y = 100 + Math.floor(i / cols) * ch, w = Math.round(cw - 10), h = Math.round(ch - 12), on = v.zone({ id: `b${id}`, x, y, w, h, act: () => { bookPick = id; snd.tick(); } });
+    if (on && !v.mouse.touch) bookPick = id;
+    paper(x, y, w, h, bookPick === id ? "#ffe08a" : C.paper); const cx = x + w / 2, flat = ["ketchup", "eraser", "flipper", "domino"].includes(id), name = bookTab === 0 ? part(id).name : bookTab === 1 ? sticker(id).name : BOSSES.find((b) => b.id === id)!.name;
+    if (bookTab === 0) icon(id, cx, y + h - (P2 ? (flat ? 88 : 76) : flat ? 84 : 66), fit(id) * Math.min(1.08, h / (P2 ? 178 : 160))); else if (bookTab === 1) stick(id, cx, y + h / 2 - 14, Math.min(1.7, h / 130)); else boss(id, cx, y + h / 2 - 12, Math.min(2, h / 190, w / 130));
+    v.title(name, cx, y + h - 18, P2 ? 21 : bookTab ? 17 : 14.5, INK, { outline: null, max: w - 14 });
+  });
+  const bw = L.w - 60, bx = 30, by = L.h - dh - 8;
+  paper(bx, by, bw, dh, C.paper, C.red);
+  if (bookTab === 0) {
+    const d = part(bookPick), n = topLevel(d); v.title(d.name, bx + 24, by + 32, 27, INK, { outline: null, align: "left" }); c.font = '400 27px "Rammetto One"'; const nw = c.measureText(d.name).width, w0 = chip(bx + 44 + nw, by + 22, d.kind, 14); v.label(`${money(d.price)}, ${d.rarity}`, bx + 60 + nw + w0, by + 33, 18, "#8b5a4a");
+    for (let l = 1; l <= n; l++) { const lw = P2 ? bw - 48 : (bw - 48) / n - 20, lx = P2 ? bx + 24 : bx + 24 + (l - 1) * (lw + 20), ly = P2 ? by + 62 + (l - 1) * 138 : by + 60; for (let k = 0; k < l; k++) v.blit(v.sprite("st/true", 24, 24, 12, 12, (q) => { q.star(0, 0, 9, C.yellow, 1.7); }), lx + 9 + k * 20, ly + 10); v.para(partText(d, l), lx, ly + 24, lw, P2 ? 106 : 96, P2 ? 25 : 18, INK, { min: 13 }); }
+  } else { const s = bookTab === 1 ? sticker(bookPick) : null, b = s ? null : BOSSES.find((q) => q.id === bookPick)!; v.title(s ? s.name : b!.name, bx + 28, by + 46, 32, INK, { outline: null, align: "left" }); v.para(s ? fillText(s) : b!.text, bx + 28, by + 80, bw - 56, P2 ? 160 : 90, P2 ? 32 : 25); }
+}
+
+// ---------- the game: left board ----------
+function drawMap(x: number, y: number, w: number): void {
+  const at = (i: number): P => { const row = i < 6 ? 0 : 1, k = row ? 11 - i : i; return [x + 22 + (k * (w - 44)) / 5, y + row * 48]; };
+  v.blit(v.sprite(`map/${w}`, w + 20, 90, 10, 20, (q) => { const pts = Array.from({ length: 12 }, (_, i): P => { const a = at(i); return [a[0] - x, a[1] - y]; }); q.ink(line(...pts), 7, "#e3c89d"); }), x, y);
+  for (let i = 0; i < ROUNDS; i++) {
+    const [a, b] = at(i), done = i + 1 < run.round, now = i + 1 === run.round, bs = (i + 1) % 3 === 0, r = bs ? 18 : 12.5, fill = done ? "#8cc46c" : now ? C.yellow : bs ? "#f6b8a8" : C.white;
+    v.blit(v.sprite(`stop/${bs}/${fill}`, 50, 50, 25, 25, (q) => { q.draw(oval(0, 0, r), { fill, hi: 2, w: 2.3 }); if (done) q.ink(poly([[-5, 0], [-1, 5], [6, -5]], false), 3.2, C.white); }), a, b, { sx: now ? 1.12 + Math.sin(clock * 5) * 0.06 : 1 });
+    if (!done) { if (bs) boss(run.bossAt(i + 1)!, a, b, 0.24); else v.title(String(i + 1), a, b + 1, 12, INK, { outline: null }); }
+  }
+}
+function drawTray(x: number, y: number, w: number, cell: number, cols: number): void {
+  v.title(UI.spare, x + 4, y + 2, v.lay.portrait ? 22 : 18, C.white, { align: "left" }); spot.tray = real(x, y + 20, w, Math.ceil(TRAY / cols) * (cell + 6));
+  for (let i = 0; i < TRAY; i++) {
+    const cx = x + (i % cols) * (w / cols), cy = y + 20 + Math.floor(i / cols) * (cell + 6), cw = w / cols - 8, s = run.tray[i], hot = v.over({ x: cx, y: cy, w: cw, h: cell });
+    v.blit(v.sprite(`slot/${Math.round(cw)}/${cell}/${hot && carry ? 1 : 0}`, cw + 8, cell + 8, 4, 4, (q) => { const r = rect(0, 0, cw, cell, 9); q.draw(r, { fill: hot && carry ? "#a9714c" : "#7b4a38", w: 2.6 }).within(r, () => q.fill(rect(0, 0, cw, 9), "rgba(40,10,20,.35)")); }), cx, cy);
+    if (s && !(carry?.from === "tray" && carry.slot === i)) { icon(s.id, cx + cw / 2, cy + cell * 0.5 + Math.min(cell, cw * 1.25) * 0.27, fit(s.id) * Math.min(cell / 130, cw / 104), s.level); v.zone({ id: `s${i}`, x: cx, y: cy, w: cw, h: cell, drag: () => { carry = { from: "tray", s, slot: i, rot: 0, sx: v.mouse.x, sy: v.mouse.y, moved: false, sticky: false }; snd.tick(); } }); if (hot && !carry) tip = { id: s.id, level: s.level, x: (cx + cw / 2) * v.zoom, y: cy * v.zoom }; }
+  }
+}
+interface Tip { id: string; level: number; x: number; y: number }
+let tip = null as Tip | null, stip = null as Tip | null;
+function ballAt(cx: number, cy: number, i: number, k = 1): void { const on = i < run.ballsLeft; v.blit(v.sprite(`rack/${on}`, 70, 70, 35, 35, (q) => { q.draw(oval(0, 0, 30), { fill: "#5a2a3c", w: 2.6 }); if (on) steelBall(q, 23); }), cx, cy, { sx: k }); if (i === run.ballsLeft - 1 && run.phase === "play") { c.strokeStyle = C.yellow; c.lineWidth = 4 * k; c.beginPath(); c.arc(cx, cy, 33 * k, 0, 7); c.stroke(); } }
+function drawBalls(x: number, y: number, w: number): void { v.title(UI.balls, x + 4, y, 20, C.white, { align: "left" }); for (let i = 0; i < run.balls; i++) ballAt(x + 40 + i * Math.min(86, (w - 80) / Math.max(1, run.balls - 1)), y + 56, i); }
+function drawStickers(x: number, y: number, w: number): void {
+  v.title(UI.stickers, x + 4, y + 2, 16, C.white, { align: "left" });
+  if (!run.stickers.length) { v.label(UI.noStickers, x + 4, y + 34, 16, C.white, "left", w); return; }
+  const n = Math.max(5, run.stickers.length); run.stickers.forEach((id, i) => { const cx = x + ((i + 0.5) * w) / n, cy = y + 52, on = Math.hypot(v.mouse.x - cx, v.mouse.y - cy) < 32; stick(id, cx, cy, Math.min(0.72, (w / n / 92) * 1.0) * (on ? 1.15 : 1), ((i % 3) - 1) * 0.12); if (on) stip = { id, level: 1, x: cx * v.zoom, y: cy * v.zoom }; });
+}
+function bossCard(x: number, y: number, w: number, h: number): void {
+  const now = run.boss, next = now ?? run.bossAt(Math.ceil(run.round / 3) * 3)!, b = BOSSES.find((q) => q.id === next)!;
+  paper(x, y, w, h, now ? "#ffc9b8" : C.paper, now ? C.red : C.blue); boss(next, x + 54, y + h / 2 + 6, now ? 0.86 + Math.sin(clock * 5) * 0.03 : 0.78);
+  v.title(now ? UI.bossNow : `${UI.bossNext}: ${UI.round} ${Math.ceil(run.round / 3) * 3}`, x + 108, y + 20, 13, now ? C.red : "#8b5a4a", { outline: null, align: "left", max: w - 120 });
+  v.title(b.name, x + 108, y + 42, 20, INK, { outline: null, align: "left", max: w - 120 }); v.para(b.text, x + 108, y + 56, w - 122, h - 62, 15.5);
+}
+function boiCard(x: number, y: number, w: number, h: number): void {
+  paper(x, y, w, h, C.paper, C.yellow); face(x + 55, y + h - 12, 0.76); v.title("Big Boi", x + 110, y + 24, 21, INK, { outline: null, align: "left" }); v.para(fillText(run.tableDef), x + 110, y + 40, w - 124, h - 48, 16);
+}
+const inShop = (): boolean => run.phase === "shop";
+/** Boxes on screen that other code asks about, as they were last drawn. */
+const spot: { tray: Box; shop: Box; sell: Box | null } = { tray: { x: 0, y: 0, w: 0, h: 0 }, shop: { x: 0, y: 0, w: 0, h: 0 }, sell: null };
+const real = (x: number, y: number, w: number, h: number): Box => ({ x: x * v.zoom, y: y * v.zoom, w: w * v.zoom, h: h * v.zoom });
+let shopOpen = false, shopK = 0, introFor = 0, flying: { id: string; a: P; b: P; t: number }[] = [];
+function openShop(): void { picked = 0; run.stopTest(); shopOpen = true; snd.whoosh(); }
+function goPlay(): void { run.stopTest(); picked = 0; shopOpen = false; if (run.boss && introFor !== run.round) { introFor = run.round; intro = true; introAt = clock; snd.whoosh(); return; } intro = false; save(); run.startRound(); live.shown = 0; snd.whoosh(); }
+let intro = false, introAt = 0;
+const test = (): void => { if (run.testing) run.stopTest(); else { picked = 0; run.startTest(); live.shown = 0; } };
+/** Where a carried part is dropped to sell it. It takes the place of the buttons while a part is in the hand. */
+function drawSell(x: number, y: number, w: number, h: number): void {
+  spot.sell = real(x, y, w, h); const on = v.over({ x, y, w, h });
+  v.blit(v.sprite(`sell/${w}/${h}/${on}`, w + 16, h + 16, 6, 6, (q) => { q.draw(rect(0, 0, w, h, 16), { fill: on ? "#74bd55" : "#3f7d42", hi: 4, w: 3.4 }).ink(rect(12, 12, w - 24, h - 24, 10), 2.4, "#cfe8b0"); }), x, y);
+  v.title(`${UI.sell} ${money(run.sellPrice(carry!.s))}`, x + w / 2, y + h * 0.42, Math.min(46, h * 0.36), C.yellow, { max: w - 40 }); v.label(UI.sellHere, x + w / 2, y + h * 0.75, Math.min(24, h * 0.17), C.white, "center", w - 40);
+}
+const selling = (): boolean => carry !== null && carry.from !== "offer";
+
+// ---------- the game on a wide screen: cards on the body of the machine ----------
+const wingZoom = (): number => Math.min(1.04, ((v.lay.w - 732) / 2 - 20) / 384);
+function drawWings(): void {
+  const L = v.lay, z = v.zoom, ww = (L.w - 732 / z) / 2, w = 376, x = (ww - w) / 2, y = 176 / z, over = run.round > ROUNDS;
+  paper(x, y, w, 158, C.paper, C.red);
+  v.title(`${UI.round} ${run.round}`, x + 16, y + 32, 34, THEME[run.table]!.cab, { align: "left" }); v.title(over ? UI.endlessOf : UI.of, x + w - 36, y + 36, 16, "#8b5a4a", { outline: null, align: "right" });
+  drawMap(x + 6, y + 78, w - 12); boiCard(x, y + 174, w, 144); bossCard(x, y + 334, w, 126);
+  if (run.stickers.length) drawStickers(x + 4, y + 486, w - 8);
+  press("pause", x, L.h - 78, 72, 58, "II", GOLD, () => { pause = true; }, { size: 24 });
+  const x2 = L.w - ww + x, yb = L.h - 22;
+  if (!inShop()) { drawBalls(x2, y + 20, w); v.title(UI.earners, x2 + 4, y + 126, 17, C.white, { align: "left", max: w - 8 }); earners(x2, y + 144, w, 96, Math.floor((yb - 190 - y - 144) / 96)); controls(x2, yb - 172, w); return; }
+  coin(x2 + 26, y + 26, 24); v.title(money(run.money), x2 + 60, y + 28, 42, C.yellow, { align: "left" });
+  drawTray(x2, y + 82, w + 8, 98, 3);
+  if (selling()) { drawSell(x2, y + 330, w, yb - y - 330); return; }
+  spot.shop = real(x2, y + 334, w, 92); press("shop", x2, y + 334, w, 88, UI.shop, BLUE, openShop, { size: 34 });
+  press("test", x2, y + 442, w, 56, run.testing ? UI.stopTest : UI.test, GREEN, test, { size: 20 });
+  press("go", x2, yb - 128, w, 116, UI.play, RED, goPlay, { size: 40 });
+}
+
+// ---------- the game on a tall screen: everything on the front of the machine ----------
+function pad(x: number, y: number, w: number, h: number, side: number, text: string): void {
+  const down = run.sim.flippers.some((f) => f.key === side && f.on) || (charge >= 0 && run.waiting() !== null && !run.launched), col = text ? GOLD : RED;
+  v.blit(v.sprite(`pad/${w}/${h}/${side}/${down}/${col[0]}`, w + 24, h + 34, 10, 14, (q) => { button(q, w, h, col[0], col[1], down); if (!text) { const m = down ? 5 : 0, k = Math.min(1.5, h / 150); q.at(w / 2, h / 2 + m, () => { q.draw(poly([[side * 62, 0], [side * 4, -46], [side * 4, -18], [-side * 52, -18], [-side * 52, 18], [side * 4, 18], [side * 4, 46]]), { fill: C.white, hi: 4, w: 4 }); }, 0, k); } }), x, y);
+  if (text) v.title(text, x + w / 2, y + h / 2 + (down ? 5 : 0), Math.min(48, h * 0.3), C.white, { max: w - 40 });
+}
+function drawApron(): void {
+  const A = v.lay.apron, x = A.x + 18, w = A.w - 36, y = A.y + 88, h = A.h - 104, roomy = h >= 270;
+  if (inShop()) {
+    if (roomy) {
+      const cell = Math.min(128, (h - 190) * 0.62), y2 = y + cell + 46, bh = Math.min(118, (h - cell - 64) * 0.6), y3 = y2 + bh + 18, bh3 = Math.min(74, y + h - y3 - 4);
+      drawTray(x, y + 6, w + 8, cell, 6);
+      if (selling()) { drawSell(x, y2, w, y + h - y2 - 6); return; }
+      spot.shop = real(x, y2, 330, bh); press("shop", x, y2, 330, bh, UI.shopShort, BLUE, openShop, { size: 42 }); press("go", x + 348, y2, w - 348, bh, UI.play, RED, goPlay, { size: 50 });
+      press("test", x, y3, 330, bh3, run.testing ? UI.stopTest : UI.test, GREEN, test, { size: 27 }); press("pause", x + w - 104, y3, 104, bh3, "II", GOLD, () => { pause = true; }, { size: 30 });
+      if (run.stickers.length) run.stickers.slice(-5).forEach((id, i) => stickerDot(id, x + 390 + i * 74, y3 + bh3 / 2, 0.62));
+    } else {
+      drawTray(x, y - 4, 440, h - 20, 6);
+      if (selling()) { drawSell(x + 456, y - 4, w - 456, h - 2); return; }
+      spot.shop = real(x + 456, y, 150, h - 14); press("shop", x + 456, y, 146, h - 14, UI.shopShort, BLUE, openShop, { size: 28 }); press("go", x + 616, y, w - 616 - 76, h - 14, UI.playShort, RED, goPlay, { size: 32 }); press("pause", x + w - 64, y, 64, h - 14, "II", GOLD, () => { pause = true; }, { size: 24 });
+    }
+    return;
+  }
+  const cards = h >= 400 ? 168 : 0, py2 = y + cards + (cards ? 18 : 0), ph = y + h - py2 - 12, pw = roomy ? 296 : 270;
+  if (cards) v.scaled(1.25, () => { const q = v.zoom; boiCard(x / q, y / q, 336, 134); bossCard((x + w) / q - 336, y / q, 336, 134); });
+  if (run.waiting() && !run.launched) { pad(x, py2, w - 122, ph, 0, UI.pull); press("pause", x + w - 104, py2, 104, Math.min(ph, 100), "II", GOLD, () => { pause = true; }, { size: 30 }); return; }
+  pad(x, py2, pw, ph, -1, ""); pad(x + w - pw, py2, pw, ph, 1, "");
+  const mx = x + pw + 14, mw = w - pw * 2 - 28; for (let i = 0; i < run.balls; i++) ballAt(mx + (mw * (i + 0.5)) / run.balls, py2 + (roomy ? 40 : 28), i, roomy ? 0.9 : 0.7);
+  press("pause", mx + mw / 2 - 52, py2 + ph - (roomy ? 80 : 56), 104, roomy ? 74 : 50, "II", GOLD, () => { pause = true; }, { size: roomy ? 30 : 22 });
+}
+function stickerDot(id: string, x: number, y: number, k: number): void { const on = Math.hypot(v.mouse.x - x, v.mouse.y - y) < 55 * k; stick(id, x, y, k * (on ? 1.12 : 1)); if (on) stip = { id, level: 1, x: x * v.zoom, y: y * v.zoom }; }
+let btip = null as { x: number; y: number } | null;
+
+// ---------- the shop: a stall that slides in over the table ----------
+function shopCard(o: Offer, i: number, x: number, y: number, w: number, h: number, still: boolean): void {
+  const d = part(o.id), f = w / 300, cost = run.offerPrice(o), can = cost <= run.money, nh = Math.round(h * 0.38), flat = ["ketchup", "eraser", "flipper", "domino"].includes(o.id);
+  if (o.sold) { v.blit(v.sprite(`sold/${w}/${h}`, w + 16, h + 16, 6, 6, (q) => shutter(q, w, h, "#e8b98a")), x, y); v.title(UI.sold, x + w / 2, y + h / 2, 34 * f, C.white, { rot: -0.08 }); return; }
+  const hot = v.zone({ id: `o${i}`, x, y, w, h, drag: () => { tug = { o, x: v.mouse.x, y: v.mouse.y }; } }) && still, lift = hot ? -6 : 0; y += lift;
+  v.blit(v.sprite(`item/${w}/${h}/${d.kind}/${d.rarity}/${hot}`, w + 24, h + 30, 10, 14, (q) => {
+    card(q, w, h, hot ? "#fffdf2" : C.paper); const n = rect(10, 10, w - 20, nh, 8); q.draw(n, { fill: KIND[d.kind].pale, w: 2.6 });
+    q.within(n, () => { for (let a = 0; a < 16; a += 2) { const t0 = (a / 16) * Math.PI * 2, t1 = ((a + 1) / 16) * Math.PI * 2; q.fill(poly([[w / 2, nh * 0.7], [w / 2 + Math.cos(t0) * w, nh * 0.7 + Math.sin(t0) * w], [w / 2 + Math.cos(t1) * w, nh * 0.7 + Math.sin(t1) * w]]), "rgba(255,255,255,.45)"); } q.fill(rect(0, nh - 14 * f, w, 40), KIND[d.kind].main); }); q.ink(n, 2.6);
+  }), x, y);
+  const k = shelf(o.id) * (nh / 138) * (hot ? 1.06 : 1); v.blit(partSprite(v, o.id, { step: o.id === "jack" ? 1 : o.id === "boba" ? 5 : 0, rot: o.id === "ketchup" ? 14 : 0 }), x + w / 2, y + nh - (flat ? nh * 0.4 : 32 * k + 4), { sx: k });
+  if (run.parts.some((q) => q.id === o.id && q.level < topLevel(d))) { v.blit(v.sprite(`own/${w}`, 130 * f, 40 * f, 0, 0, (q) => { q.draw(rect(3, 3, 112 * f, 27 * f, 7), { fill: C.yellow, w: 2.4 }); }), x + w - 126 * f, y + 14); v.title(UI.levelTag, x + w - 126 * f + 3 + 56 * f, y + 17 + 14 * f, 13.5 * f, INK, { outline: null }); }
+  v.title(d.name, x + 14 * f, y + nh + 30 * f, 21 * f, INK, { outline: null, align: "left", max: w - 28 * f });
+  const cw = chip(x + 14 * f, y + nh + 45 * f, d.kind, Math.round(12 * f)); if (d.rarity !== "common") v.label(d.rarity, x + 24 * f + cw, y + nh + 54 * f, 15 * f, RARE[d.rarity][1]);
+  const bh = Math.round(48 * f), ty = y + nh + 70 * f; v.para(partText(d), x + 14 * f, ty, w - 28 * f, y + h - bh - 16 * f - ty, 17.5 * f, INK, { min: 12 * f });
+  v.blit(v.sprite(`buy/${w}/${can}/${hot}`, w + 10, bh + 24, 0, 8, (q) => q.at(14 * f, 0, () => button(q, w - 28 * f, bh, can ? GREEN[0] : GREY[0], can ? GREEN[1] : GREY[1], false))), x, y + h - bh - 14 * f); v.title(`${UI.buy} ${money(cost)}`, x + w / 2, y + h - bh / 2 - 15 * f, 23 * f, C.white);
+}
+const shelf = (id: string): number => fit(id) * ({ boba: 0.8, soda: 0.82, jack: 0.92, gumball: 0.86, lamp: 0.86, noodle: 0.86, ferris: 0.95 }[id] ?? 0.96);
+/** Buys a part into the spare parts box, with the picture flying there. */
+function buyToTray(o: Offer): void {
+  if (o.sold) return; if (run.offerPrice(o) > run.money) { snd.no(); say(UI.cantAfford); return; }
+  if (run.tray.length >= TRAY) { snd.no(); say(UI.trayFull); return; }
+  const s = run.buy(o); if (!s) return; run.tray.push(s); hint.bought = true; const t = spot.tray, n = run.tray.length - 1, wide = t.w / t.h > 3 ? 6 : 3; flying.push({ id: o.id, a: [v.mouse.x, v.mouse.y], b: [t.x + ((n % wide) + 0.5) * (t.w / wide), t.y + (Math.floor(n / wide) + 0.6) * (t.h / (6 / wide))], t: 0 }); snd.coin(); snd.place(); save();
+}
+let tug: { o: Offer; x: number; y: number } | null = null;
+function drawShop(): void {
+  const P2 = v.lay.portrait, L = v.lay, still = shopK > 0.97, k = shopK >= 1 ? 1 : 1 + 2.1 * (shopK - 1) ** 3 + 1.1 * (shopK - 1) ** 2, cols = P2 ? 2 : 4;
+  v.zones = []; veil(0.5 * Math.min(1, shopK));
+  const w = P2 ? 876 : Math.min(1300, L.w - 50), gap = 16, cw = Math.floor((w - 56 - gap * (cols - 1)) / cols), ch = P2 ? Math.min(452, Math.floor((L.h - 402) / 2 - gap)) : Math.round(cw * 1.42), rows = P2 ? 2 : 1, foot = P2 ? 262 : 128, h = 128 + rows * (ch + gap) + foot, x = (L.w - w) / 2, y = Math.max(6, (L.h - h) / 2) + (1 - k) * L.h;
+  v.blit(v.sprite(`stall/${run.table}/${w}`, w + 30, h + 30, 12, 6, (q) => { stall(q, w, h, [], ...(run.table === "night" ? [C.lilac, C.cream] : run.table === "circus" ? [C.blue, C.white] : [C.red, C.white]) as [string, string]); q.draw(rect(w / 2 - 190, 8, 380, 62, 12), { fill: C.yellow, hi: 5, sh: 6, w: 3.6 }); }), x, y);
+  v.title(UI.shop, x + w / 2, y + 40, 38, C.white, { max: 350 });
+  coin(x + 56, y + 96, 25); v.title(money(run.money), x + 90, y + 98, 42, C.yellow, { align: "left" });
+  press("reroll", x + w - (P2 ? 290 : 260), y + 72, P2 ? 262 : 230, 50, `${UI.reroll} ${money(run.reroll)}`, BLUE, () => { if (!run.restock()) { say(UI.cantAfford); snd.no(); } else { snd.whoosh(); save(); } }, { size: P2 ? 24 : 20, off: run.money < run.reroll });
+  run.offers.forEach((o, i) => shopCard(o, i, x + 28 + (i % cols) * (cw + gap), y + 134 + Math.floor(i / cols) * (ch + gap), cw, ch, still));
+  const fy = y + 134 + rows * (ch + gap);
+  if (P2) { drawTray(x + 28, fy + 10, w - 48, 104, 6); press("done", x + 28, fy + 150, w - 56, 84, UI.toTable, RED, () => { shopOpen = false; snd.whoosh(); }, { size: 38 }); }
+  else { drawTray(x + 28, fy + 8, 520, 76, 6); press("done", x + w - 28 - Math.min(560, w - 610), fy + 14, Math.min(560, w - 610), 82, UI.toTable, RED, () => { shopOpen = false; snd.whoosh(); }, { size: 34 }); }
+  if (!still) v.zones = [];
+}
+/** Before a boss round: who the boss is and what it does. */
+function drawIntro(): void {
+  v.zones = []; const L = v.lay, b = BOSSES.find((q) => q.id === run.boss)!, t = Math.min(1, (clock - introAt) / 0.28), k = 1 - (1 - t) ** 3, w = 520, h = 470, x = (L.w - w) / 2, y = (L.h - h) / 2 + (1 - k) * L.h * 0.7; veil(0.55 * k);
+  paper(x, y, w, h, "#ffd9c9", C.red); v.title(UI.bossNow, L.w / 2, y + 4, 54, C.coral, { max: w + 40 }); boss(b.id, L.w / 2, y + 138, 1.55 + Math.sin(clock * 4) * 0.05);
+  v.title(b.name, L.w / 2, y + 254, 38, INK, { outline: null, max: w - 40 }); v.para(b.text, x + 40, y + 280, w - 80, 84, 24, INK, { center: true });
+  press("next", x + 40, y + h - 98, w - 80, 74, UI.play, RED, goPlay, { size: 32 });
+}
+function earners(x: number, y: number, w: number, rowH: number, n: number): void {
+  const top = run.parts.filter((q) => q.earned > 0).sort((a, b) => b.earned - a.earned).slice(0, n), max = top[0]?.earned ?? 1;
+  if (!top.length) { paper(x, y, w, 96, C.paper, C.blue); v.para(UI.noEarners, x + 18, y + 14, w - 36, 72, 18, INK, { center: true, middle: true }); return; }
+  top.forEach((q, i) => { const yy = y + i * rowH; paper(x, yy, w, rowH - 12, C.paper); icon(q.id, x + 44, yy + rowH - 34, fit(q.id) * 0.62 * (rowH / 92), q.level); v.title(part(q.id).name, x + 90, yy + 20, 15, INK, { outline: null, align: "left", max: w - 100 }); const bw = w - 106; v.blit(v.sprite(`bar/${bw}`, bw + 6, 22, 3, 3, (k) => { k.draw(rect(0, 0, bw, 14, 6), { fill: "#e3cfae", w: 1.8 }); }), x + 90, yy + 58); c.fillStyle = KIND[part(q.id).kind].main; c.beginPath(); c.roundRect(x + 91.5, yy + 59.5, Math.max(10, (bw - 3) * (q.earned / max)), 11, 5); c.fill(); v.title(q.earned.toLocaleString("en-US"), x + 90, yy + 43, 19, KIND[part(q.id).kind].dark, { outline: null, align: "left" }); });
+}
+function keycap(x: number, y: number, w: number, face: string): void { v.blit(v.sprite(`key/${face}`, w + 12, 54, 4, 4, (q) => { q.draw(rect(0, 6, w, 38, 8), { fill: "#c9b69a", w: 2.5 }).draw(rect(0, 0, w, 37, 8), { fill: C.white, w: 2.5 }); if (face === "<" || face === ">") { const s = face === "<" ? -1 : 1; q.draw(poly([[w / 2 + s * 10, 18], [w / 2 - s * 6, 8], [w / 2 - s * 6, 28]]), { fill: C.red, w: 2 }); } else q.text(face, w / 2, 19, 15, INK); }), x, y); }
+function controls(x: number, y: number, w: number): void {
+  paper(x, y, w, 172, C.paper, C.yellow); keycap(x + 18, y + 24, 44, "<"); keycap(x + 70, y + 24, 44, ">"); v.label(UI.keyFlip, x + 132, y + 44, 20); keycap(x + 18, y + 72, 96, "SPACE"); v.label(UI.keyPlunger, x + 132, y + 92, 20); keycap(x + 18, y + 120, 96, "ESC"); v.label(UI.keyPause, x + 132, y + 140, 20);
+}
+// ---------- the backglass and the coin door ----------
+function drawGlass(): void {
+  const at = cabAt(), d = DISPLAY_BOX; c.save(); c.translate(at.x, at.y); c.scale(at.k, at.k);
+  const shop = inShop() && !run.testing, t = clock;
+  const H = d.h, big1 = Math.min(1.35, H / 78), mx = d.x + d.w / 2;
+  if (screen === "title") { v.title("BIG BOI", mx, d.y + H * 0.38, 40 * big1, C.yellow, { outline: null }); v.label(`${UI.score}  ${Math.round(live.shown).toLocaleString("en-US")}`, mx, d.y + H * 0.79, 20 * big1, C.cream, "center"); }
+  else if (shop) { v.label(run.round > ROUNDS ? `${UI.round} ${run.round}` : `${UI.round} ${run.round} ${UI.of}`, mx, d.y + H * 0.22, 19 * big1, C.cream, "center"); v.title(`${UI.goal} ${run.goal.toLocaleString("en-US")}`, mx, d.y + H * 0.63, 38 * big1, C.yellow, { outline: null, max: d.w - 30 }); }
+  else {
+    v.title(Math.round(live.shown).toLocaleString("en-US"), d.x + 14, d.y + H * 0.37, 42 * big1, "#ffe27a", { outline: null, align: "left", max: d.w - 142 });
+    const pulse = 1 + Math.max(0, live.lampFlash) * 0.05; c.save(); c.translate(d.x + d.w - 62, d.y + H * 0.36); c.scale(pulse, pulse); v.blit(v.sprite("mult", 124, 56, 62, 28, (q) => { q.draw(rect(-54, -21, 108, 42, 9), { fill: C.red, hi: 3, sh: 4, w: 2.6 }); }), 0, 0); v.title(`×${run.mult >= 100 ? Math.round(run.mult) : (Math.round(run.mult * 100) / 100).toString()}`, 0, 2, 25, C.white, { max: 94 }); c.restore();
+    const k = Math.min(1, live.shown / run.goal), bw = d.w - 24, by = d.y + H * 0.7, bh = Math.max(18, H * 0.22); c.fillStyle = "#6b3b52"; c.beginPath(); c.roundRect(d.x + 12, by, bw, bh, 8); c.fill(); if (k > 0.01) { c.fillStyle = k >= 1 ? "#8fd35f" : C.coral; c.beginPath(); c.roundRect(d.x + 12, by, Math.max(16, bw * k), bh, 8); c.fill(); }
+    v.label(run.testing ? UI.practice : `${UI.goal} ${run.goal.toLocaleString("en-US")}`, mx, by + bh / 2 + 1, 15 * big1, C.white, "center");
+  }
+  for (let i = 0; i < 17; i++) if ((Math.floor(t * 5) + i) % 4 === 0 || live.lampFlash > 0.4) { c.fillStyle = "#fffbd6"; c.beginPath(); c.arc(d.x + 6 + (i * (d.w - 12)) / 16, d.y + d.h + 25, 3.6, 0, 7); c.fill(); }
+  // the timer sits on the coin door, by the flippers
+  const y = FY + py(T.H) + 6 + 31; if (screen === "game" && run.live) { const low = run.launched && run.timer < 10 && run.dead === 0; v.title(`${UI.time} ${Math.ceil(run.timer)}`, 374, y, low ? 21 + Math.sin(t * 14) * 2 : 20, low ? "#ff8d78" : C.white, { max: 92, ow: 4 }); } else if (screen === "game") { v.title(money(run.money), 374, y, 25, C.yellow, { max: 116 }); } else v.title("$1", 374, y, 22, C.yellow);
+  c.restore();
+}
+
+// ---------- the game ----------
+const toTable = (sx: number, sy: number): P => { const at = cabAt(); return [((sx - at.x) / at.k - FX) / UX, ((sy - at.y) / at.k - FY) / UY]; };
+const fromTable = (x: number, y: number): P => { const at = cabAt(); return [at.x + at.k * (FX + px(x)), at.y + at.k * (FY + py(y))]; };
+const hoverPart = (): Placed | null => { if (carry) return null; const [x, y] = toTable(v.mouse.x, v.mouse.y); let bestP: Placed | null = null; for (const q of run.parts) if (Math.abs(x - q.x) < part(q.id).r + 0.2 && y < q.y + part(q.id).r && y > q.y - (part(q.id).bar || q.id === "ketchup" ? 2 : 5.2) && (!bestP || q.y > bestP.y)) bestP = q; return bestP; };
+const mainZone = (): Box => { const at = cabAt(); return { x: at.x, y: at.y, w: CAB_W * at.k, h: v.lay.apron.y - at.y }; };
+const sellZone = (): Box => spot.sell ?? { x: -1, y: -1, w: 0, h: 0 }, trayZone = (): Box => spot.tray;
+
+function drawGame(): void {
+  tip = null; stip = null; btip = null; spot.sell = null;
+  const at = cabAt(), sel = run.find(picked) ?? null, hover = inShop() && !run.testing ? hoverPart() : null, focus = sel ?? hover;
+  c.save(); if (live.shake > 0.2) c.translate((Math.random() - 0.5) * live.shake, (Math.random() - 0.5) * live.shake); c.translate(at.x, at.y); c.scale(at.k, at.k);
+  live.draw({ focus: inShop() ? focus : null, still: inShop() && !run.testing });
+  if (inShop() && !run.testing && carry) drawCarry();
+  c.restore();
+  drawGlass();
+  if (inShop() && !run.testing && hover && !carry) v.zones.push({ id: `p${hover.uid}`, ...mainZone(), drag: () => { const o = hover; if (picked !== o.uid) picked = 0; grab = { p: o, x: v.mouse.x, y: v.mouse.y }; } });
+  if (v.lay.portrait) drawApron(); else v.scaled(wingZoom(), drawWings);
+  if (carry && !overTable()) icon(carry.s.id, v.mouse.x, v.mouse.y + 30, fit(carry.s.id) * 1.05, carry.s.level);
+  const covered = shopK > 0.01 && inShop(); if (covered) { tip = null; stip = null; drawShop(); }
+  for (const f of flying) { const e = f.t / 0.42; icon(f.id, f.a[0] + (f.b[0] - f.a[0]) * e, f.a[1] + (f.b[1] - f.a[1]) * e - Math.sin(e * Math.PI) * 90, fit(f.id) * (1.1 - e * 0.35)); }
+  v.scaled(big(), () => { const z = v.zoom;
+  if (focus && !carry && !covered && !intro && inShop() && !run.testing) partPopup(focus, focus === sel);
+  else { const q = tip as Tip | null; if (q) infoPopup(q.id, q.level, q.x / z, q.y / z); }
+  const st = stip as Tip | null; if (st) { const s = sticker(st.id); smallPopup(s.name, fillText(s), st.x / z, st.y / z - 40); }
+  const bt = btip as { x: number; y: number } | null; if (bt) { const b = BOSSES.find((q) => q.id === run.boss)!; smallPopup(b.name, b.text, bt.x / z, bt.y / z); }
+  if (!covered && !intro) hints(); });
+  if (intro) v.scaled(big(), drawIntro);
+  if (run.phase === "won") v.scaled(big(), drawWon); if (run.phase === "sticker") drawSticker(); if (run.phase === "lost") v.scaled(big(), drawLost);
+}
+/** How much larger the pop-ups are on a phone. */
+const big = (): number => Math.max(1, Math.min(1.45, v.lay.h / 640, 0.66 / (v.S / v.dpr)));
+let grab: { p: Placed; x: number; y: number } | null = null;
+const overTable = (): boolean => { const [x, y] = toTable(v.mouse.x, v.mouse.y - (v.mouse.touch ? 60 : 0)); return x > -1 && x < T.LANE_X + 1 && y > 3 && y < 31; };
+function aim(): { x: number; y: number; merge: Placed | null; ok: boolean } {
+  const s = carry!.s, [mx, my] = toTable(v.mouse.x, v.mouse.y - (v.mouse.touch ? 60 : 0)), y = my + 0.6, m = run.mergeAt(s.id, mx, y);
+  if (m && s.id !== "flipper") return { x: m.x, y: m.y, merge: m, ok: m.level < topLevel(part(s.id)) };
+  const q = run.snap(s.id, mx, y, carry!.rot); return q ? { ...q, merge: null, ok: true } : { x: mx, y, merge: null, ok: false };
+}
+function drawCarry(): void {
+  if (!carry) return;
+  c.save(); c.translate(FX, FY);
+  // where parts may stand
+  c.setLineDash([12, 10]); c.lineWidth = 3; c.strokeStyle = "rgba(255,255,255,.75)"; c.beginPath(); c.roundRect(12, py(T.BUILD.top) - 6, px(T.LANE_X) - 22, py(T.BUILD.bottom) - py(T.BUILD.top) + 16, 20); c.stroke(); c.setLineDash([]);
+  if (overTable()) {
+    const a = aim(), d = part(carry.s.id), x = px(a.x), y = py(a.y);
+    if (d.ring) live.ring(a.x, a.y, d.ring, KIND[d.kind].main);
+    c.fillStyle = a.ok ? "rgba(110,200,90,.55)" : "rgba(230,60,50,.55)"; c.beginPath(); c.ellipse(x, y, d.r * UX + 9, d.r * UY + 7, 0, 0, 7); c.fill();
+    if (!a.merge) v.blit(partSprite(v, carry.s.id, { level: carry.s.level, rot: carry.rot, step: 0 }), x, y, { alpha: a.ok ? 0.92 : 0.5 });
+    else if (a.ok) v.title(UI.levelUp.replace("{n}", String(Math.min(3, a.merge.level + carry.s.level))), x, y - 108 + Math.sin(clock * 8) * 4, 25, C.yellow); else v.title("MAX", x, y - 108, 24, C.coral);
+  }
+  c.restore();
+}
+function starsText(level: number, x: number, y: number): void { for (let i = 0; i < 3; i++) v.blit(v.sprite(`st/${i < level}`, 24, 24, 12, 12, (q) => { q.star(0, 0, 9, i < level ? C.yellow : "#dccbb0", 1.7); }), x + i * 20, y); }
+function popBox(x: number, y: number, w: number, h: number): P { const L = v.lay, bx = Math.max(10, Math.min(L.w - w - 10, x - w / 2)); let by = y - h; if (by < 8) by = Math.min(L.h - h - 10, y + 130); paper(Math.round(bx), Math.round(by), w, h, C.white); return [Math.round(bx), Math.round(by)]; }
+function infoPopup(id: string, level: number, x: number, y: number): void {
+  const d = part(id), w = 316, [bx, by] = popBox(x, y - 14, w, 150); v.title(d.name, bx + 16, by + 24, 20, INK, { outline: null, align: "left", max: 210 }); if (topLevel(d) > 1) starsText(level, bx + w - 62, by + 24); chip(bx + 16, by + 40, d.kind, 11); v.para(partText(d, level), bx + 16, by + 64, w - 32, 78, 16);
+}
+function partPopup(q: Placed, open: boolean): void {
+  const d = part(q.id), [sx, sy] = fromTable(q.x, q.y), w = 330, h = (open ? 214 : 156) + (q.grown ? 20 : 0), top = part(q.id).bar || q.id === "ketchup" ? 60 : 128, [bx, by] = popBox(sx, sy - top * cabAt().k, w, h);
+  v.title(d.name, bx + 16, by + 24, 20, INK, { outline: null, align: "left", max: 220 }); if (topLevel(d) > 1) starsText(q.level, bx + w - 62, by + 24); chip(bx + 16, by + 40, d.kind, 11);
+  v.para(partText(d, q.level), bx + 16, by + 64, w - 32, 80, 16); if (q.grown) v.para(`This part has gained ${q.grown} points a hit.`, bx + 16, by + 142, w - 32, 22, 15, "#2f6b3a", { num: "#2f6b3a" });
+  if (!open) return;
+  const y = by + h - 62; if (d.turns) press("turn", bx + 16, y, 142, 46, UI.turn, BLUE, () => turn(q), { size: 17 });
+  press("sell", d.turns ? bx + 172 : bx + 16, y, d.turns ? 142 : w - 32, 46, `${UI.sell} ${money(run.sellPrice(q))}`, GREEN, () => { run.money += run.sellPrice(q); run.lift(q); picked = 0; snd.coin(); save(); }, { size: 17 });
+}
+function smallPopup(name: string, text: string, x: number, y: number): void { const w = 290, [bx, by] = popBox(x, y, w, 118); v.title(name, bx + 16, by + 24, 19, INK, { outline: null, align: "left", max: w - 32 }); v.para(text, bx + 16, by + 42, w - 32, 70, 16.5); }
+function turn(q: Placed): void { const n = part(q.id).turns!; for (let i = 1; i <= n; i++) { const r = (q.rot + i) % n; if (run.fits(q.id, q.x, q.y, r, q.uid)) { q.rot = r; run.build(); snd.place(); save(); return; } } snd.no(); }
+
+function hints(): void {
+  if (carry || run.round > 1 || pause || run.testing) return;
+  const L = v.lay;
+  if (inShop()) {
+    const z = v.zoom, at2 = (b: Box, text: string, w: number): void => { const x = (b.x + b.w / 2) / z, y = b.y / z; bubble(Math.max(10, Math.min(L.w - w - 10, x - w / 2)), y - 104, w, text, [x, y + 6]); };
+    const t = spot.tray, n = t.w / t.h > 3 ? 6 : 3; if (!hint.placed && run.tray.length) at2({ x: t.x, y: t.y, w: t.w / n, h: 10 }, run.tray[0]!.id === "soda" && !hint.bought ? UI.hintPlace : UI.hintPlace2, 380);
+    else if (run.tray.length) at2({ x: t.x, y: t.y, w: t.w / n, h: 10 }, UI.hintPlace2, 380);
+    else if (!hint.bought && run.money >= 3 && !picked && !hoverPart()) at2(spot.shop, UI.hintShop.replace("{n}", String(run.money)), 340);
+  } else if (run.phase === "play") {
+    if (run.waiting() && !run.launched) { const [x, y] = fromTable(32.7, 38); bubble(Math.max(10, x - 420), y - 190, 340, v.mouse.touch ? UI.hintLaunchTouch : UI.hintLaunch, [x - 14, y]); }
+    else if (hint.flips < 4 && run.launched) { const [x, y] = fromTable(T.MID, 31); bubble(x - 180, y - 60, 360, v.mouse.touch ? UI.hintFlipTouch : UI.hintFlip, [x, y + 60]); }
+  }
+}
+
+// ---------- what comes after a round ----------
+const veil = (a: number): void => { c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = `rgba(48,18,54,${a})`; c.fillRect(0, 0, v.fg.width, v.fg.height); c.restore(); };
+function drawWon(): void {
+  const t = clock - wonAt; if (t < 1.35) { v.zones = []; return; }
+  v.zones = []; const k = Math.min(1, (t - 1.35) / 0.25), end = run.round === ROUNDS && !run.endless; veil(0.45 * k);
+  const L = v.lay, w = 500, rows = run.payouts.length, star = [...run.parts].sort((a, b) => b.earned - a.earned)[0], bp = star && star.earned ? 104 : 0, h = (end ? 330 : 210) + rows * 40 + bp, x = (L.w - w) / 2, y = 200 - (1 - k) * 60;
+  paper(x, y, w, h, C.paper, C.red); v.title(end ? UI.wonRun : UI.wonRound, L.w / 2, y + 6, 50, C.yellow); if (end) { face(x + 60, y + 170, 0.8); v.para(UI.finalText, x + 130, y + 76, w - 160, 40, 24); v.title(run.totalScore.toLocaleString("en-US"), x + 130, y + 136, 36, C.red, { align: "left" }); }
+  let yy = y + (end ? 196 : 66); run.payouts.forEach((q, i) => { if (t > 1.6 + i * 0.22) { v.label((UI as Record<string, string>)[q.key]!, x + 40, yy, 23); v.title(money(q.money), x + w - 40, yy, 23, q.money < 0 ? C.red : "#2f6b3a", { outline: null, align: "right" }); } yy += 40; });
+  c.fillStyle = INK; c.fillRect(x + 40, yy - 14, w - 80, 2.5); v.title(UI.payTotal, x + 40, yy + 14, 21, INK, { outline: null, align: "left" }); v.title(money(run.payouts.reduce((a, q) => a + q.money, 0)), x + w - 40, yy + 14, 26, "#2f6b3a", { outline: null, align: "right" });
+  if (bp) { yy += 34; const q = star!; c.fillStyle = "#ffe9b8"; c.beginPath(); c.roundRect(x + 30, yy + 2, w - 60, 84, 12); c.fill(); icon(q.id, x + 84, yy + 64, fit(q.id) * 0.62, q.level); v.title(UI.bestPart, x + 140, yy + 20, 14, "#8b5a4a", { outline: null, align: "left" }); v.label(part(q.id).name, x + 140, yy + 48, 23); v.title(q.earned.toLocaleString("en-US"), x + w - 46, yy + 48, 24, C.red, { outline: null, align: "right" }); yy += 70; }
+  if (end) { press("endless", x + 40, yy + 46, 200, 62, UI.endless, BLUE, () => { run.endless = true; run.proceed(); save(); }, { size: 19 }); press("next", x + 260, yy + 46, 200, 62, UI.menu, RED, () => { store.set(SAVE, null); toTitle(); }, { size: 20 }); }
+  else press("next", x + 100, yy + 46, 300, 66, run.boss ? UI.pickSticker : UI.next, RED, () => { run.proceed(); if (inShop()) { save(); shopOpen = true; } snd.whoosh(); }, { size: 23 });
+}
+function drawSticker(): void {
+  v.zones = []; veil(0.6); const L = v.lay, w = L.portrait ? 276 : 330, h = L.portrait ? 470 : 390, gap = L.portrait ? 18 : 40, x0 = (L.w - w * 3 - gap * 2) / 2, y = L.portrait ? 560 : 260, z = L.portrait ? 1.4 : 1;
+  v.title(UI.pickSticker, L.w / 2, y - 120, 60, C.yellow); v.label(UI.stickerHelp, L.w / 2, y - 62, 22 * Math.min(1.3, z), C.white, "center");
+  run.picks.forEach((id, i) => { const s = sticker(id), x = x0 + i * (w + gap), on = v.zone({ id: `k${i}`, x, y, w, h, act: () => { snd.fanfare(); run.stick(id); shopOpen = true; save(); } }), yy = y + (on ? -10 : 0); paper(x, yy, w, h, on ? "#fff6cf" : C.paper); stick(id, x + w / 2, yy + 118, (L.portrait ? 1.7 : 1.95) + (on ? 0.1 : 0), Math.sin(clock * 2 + i * 2) * 0.05); v.title(s.name, x + w / 2, yy + 244, 27, INK, { outline: null, max: w - 30 }); v.para(fillText(s), x + 22, yy + 268, w - 44, h - 280, 20 * z, INK, { center: true }); });
+}
+function drawLost(): void {
+  const t = clock - wonAt; v.zones = []; if (t < 0.9) return; veil(0.55); const L = v.lay, w = 560, h = 430, x = (L.w - w) / 2, y = 220, top = [...run.parts].sort((a, b) => b.earned - a.earned)[0];
+  paper(x, y, w, h, C.paper, C.red); v.title(UI.lostRound, L.w / 2, y + 4, 58, C.coral); face(x + 100, y + 214, 1.05);
+  v.title(`${UI.round} ${run.round}`, x + 200, y + 84, 32, INK, { outline: null, align: "left" }); v.para(UI.missed.replace("{n}", Math.max(1, run.goal - run.score).toLocaleString("en-US")), x + 200, y + 110, w - 230, 60, 22); if (top && top.earned) { v.title(UI.bestPart, x + 200, y + 190, 15, "#8b5a4a", { outline: null, align: "left" }); icon(top.id, x + 240, y + 266, fit(top.id) * 0.7, top.level); v.label(part(top.id).name, x + 300, y + 226, 19, INK, "left", 230); v.title(top.earned.toLocaleString("en-US"), x + 300, y + 254, 24, C.red, { outline: null, align: "left" }); }
+  press("again", x + 40, y + 326, 230, 72, UI.again, RED, () => { const t2 = run.table; start(t2); }, { size: 24 }); press("menu", x + 290, y + 326, 230, 72, UI.menu, GOLD, () => toTitle(), { size: 22 });
+}
+function drawPause(): void {
+  v.zones = []; veil(0.55); const L = v.lay, inGame = screen === "game", w = 440, h = inGame ? 470 : 310, x = (L.w - w) / 2, y = (L.h - h) / 2 - 30;
+  paper(x, y, w, h, C.paper, C.blue); v.title(inGame ? UI.pause : UI.sound, L.w / 2, y + 2, 50, C.yellow); let yy = y + 62; const keep = (): void => { snd.levels(); store.set(SOUND, `${snd.fxOn ? 1 : 0}${snd.musicOn ? 1 : 0}`); };
+  press("fx", x + 40, yy, w - 80, 58, `${UI.fx}: ${snd.fxOn ? UI.on : UI.off}`, snd.fxOn ? BLUE : GREY, () => { snd.fxOn = !snd.fxOn; keep(); }, { size: 19 }); yy += 74; press("mu", x + 40, yy, w - 80, 58, `${UI.music}: ${snd.musicOn ? UI.on : UI.off}`, snd.musicOn ? BLUE : GREY, () => { snd.musicOn = !snd.musicOn; keep(); }, { size: 19 }); yy += 74;
+  if (inGame) { press("bk", x + 40, yy, w - 80, 58, UI.parts, GOLD, () => { back = "game"; go("book"); }, { size: 19 }); yy += 74; press("quit", x + 40, yy, w - 80, 58, UI.quit, RED, () => toTitle(), { size: 19 }); yy += 74; }
+  press("cont", x + 40, yy, w - 80, 66, inGame ? UI.continue : UI.close, GREEN, () => { pause = false; }, { size: 24 });
+}
+function drawAsk(): void {
+  v.zones = []; veil(0.55); const L = v.lay, w = 480, h = 230, x = (L.w - w) / 2, y = (L.h - h) / 2; paper(x, y, w, h, C.paper, C.red); v.title(UI.sure, L.w / 2, y + 54, 28, INK, { outline: null, max: w - 40 }); v.para(UI.abandon, x + 30, y + 80, w - 60, 40, 21, INK, { center: true });
+  press("no", x + 36, y + 136, 194, 64, UI.back, GOLD, () => { ask = false; }, { size: 22 }); press("yes", x + 250, y + 136, 194, 64, UI.yes, RED, () => { ask = false; go("choose"); }, { size: 22 });
+}
+
+// ---------- pointer and keys ----------
+function drop(): void {
+  const k = carry!; carry = null; const bought = (): Spare | null => (k.offer ? run.buy(k.offer) : k.s);
+  const done = (): void => { if (k.from === "tray") run.tray.splice(k.slot!, 1); if (k.offer) hint.bought = true; if (!run.tray.length) hint.placed = true; save(); };
+  const giveBack = (): void => { if (k.orig) { run.parts.push(k.orig); run.build(); } };
+  if (overTable()) {
+    carry = k; const a = aim(); carry = null;
+    if (a.merge) { if (!a.ok) { say(UI.maxLevel); snd.no(); giveBack(); return; } const s = bought(); if (s) { run.raise(a.merge, s); done(); snd.level(); live.burst(px(a.x), py(a.y) - 40, 18, [C.yellow, C.white, C.coral], { kind: "star", speed: 240, r: 8 }); } return; }
+    if (!a.ok) { say(UI.noRoom); snd.no(); giveBack(); return; }
+    if (k.orig) { k.orig.x = a.x; k.orig.y = a.y; k.orig.rot = k.rot; run.parts.push(k.orig); run.build(); picked = 0; snd.place(); save(); }
+    else { const s = bought(); if (s) { run.put(s, a.x, a.y, k.rot); done(); snd.place(); if (k.offer) snd.coin(); } }
+    live.burst(px(a.x), py(a.y) + 6, 8, [C.cream, "#e0c9a6"], { speed: 150, up: 20 }); return;
+  }
+  if (v.over(trayZone()) && k.from !== "tray") { if (run.tray.length >= TRAY) { say(UI.trayFull); snd.no(); giveBack(); return; } const s = bought(); if (s) { run.tray.push(s); if (k.offer) hint.bought = true; snd.place(); save(); } return; }
+  if (v.over(sellZone()) && k.from !== "offer") { run.money += run.sellPrice(k.s); if (k.from === "tray") run.tray.splice(k.slot!, 1); snd.coin(); save(); return; }
+  giveBack();
+}
+const root = v.fg, keys = new Set<string>(), fingers = new Map<number, -1 | 1>();
+const playing = (): boolean => screen === "game" && run.live && !pause;
+root.addEventListener("pointerdown", (e) => {
+  snd.wake(); Object.assign(v.mouse, v.toStage(e.clientX, e.clientY), { down: true, touch: e.pointerType === "touch" }); root.setPointerCapture(e.pointerId);
+  if (e.button === 2) { spin(1); return; }
+  if (carry?.sticky) return;
+  const z = v.hot();
+  if (z?.drag) { z.drag(); return; }
+  if (z) return;
+  if (playing()) {
+    if (run.waiting() && !run.launched) { charge = 0; return; }
+    const at = cabAt(), side = v.mouse.x < at.x + at.k * (FX + px(T.MID)) ? -1 : 1; fingers.set(e.pointerId, side); run.press(side, true); hint.flips++; return;
+  }
+  picked = 0;
+});
+root.addEventListener("pointermove", (e) => {
+  Object.assign(v.mouse, v.toStage(e.clientX, e.clientY));
+  if (grab && Math.hypot(v.mouse.x - grab.x, v.mouse.y - grab.y) > 9) { const q = grab.p; grab = null; picked = 0; const s = run.lift(q); carry = { from: "table", s, orig: q, rot: q.rot, sx: v.mouse.x, sy: v.mouse.y, moved: true, sticky: false }; snd.tick(); }
+  if (tug && Math.hypot(v.mouse.x - tug.x, v.mouse.y - tug.y) > 12) { const o = tug.o; tug = null; if (!o.sold) { if (run.offerPrice(o) > run.money) { snd.no(); say(UI.cantAfford); } else { carry = { from: "offer", s: { id: o.id, level: 1, grown: 0, paid: run.offerPrice(o) }, offer: o, rot: o.id === "ketchup" ? 12 : 0, sx: v.mouse.x, sy: v.mouse.y, moved: true, sticky: false }; snd.whoosh(); } } }
+  if (carry && Math.hypot(v.mouse.x - carry.sx, v.mouse.y - carry.sy) > 9) carry.moved = true;
+});
+const up = (e: PointerEvent): void => {
+  Object.assign(v.mouse, v.toStage(e.clientX, e.clientY)); const was = v.mouse.down; v.mouse.down = false; if (e.button === 2) return;
+  const f = fingers.get(e.pointerId); if (f) { fingers.delete(e.pointerId); run.press(f, false); return; }
+  if (charge >= 0 && !keys.has("Space")) { fire(); return; }
+  if (tug) { const o = tug.o; tug = null; if (v.hot()?.id === `o${run.offers.indexOf(o)}`) buyToTray(o); return; }
+  if (grab) { picked = picked === grab.p.uid ? 0 : grab.p.uid; grab = null; snd.tick(); return; }
+  if (carry) { if (!carry.moved && !carry.sticky) { carry.sticky = true; carry.moved = true; return; } drop(); return; }
+  if (was) v.hot()?.act?.();
+  if (e.pointerType === "touch") { v.mouse.x = -999; v.mouse.y = -999; }
 };
+root.addEventListener("pointerup", up); root.addEventListener("pointercancel", up); root.addEventListener("contextmenu", (e) => e.preventDefault());
+root.addEventListener("wheel", (e) => { if (carry) spin(Math.sign(e.deltaY)); }, { passive: true });
+function spin(d: number): void { if (carry) { const n = part(carry.s.id).turns; if (n) { carry.rot = (carry.rot + d + n) % n; snd.tick(); } } else { const q = run.find(picked) ?? hoverPart(); if (q && inShop() && part(q.id).turns) turn(q); } }
+function fire(): void { if (run.waiting()) { run.launch(Math.min(1, charge)); snd.launch(charge); if (!live.calm) live.shake = 5; } charge = -1; }
+const LEFT_KEYS = ["ArrowLeft", "KeyA", "KeyZ", "ShiftLeft"], RIGHT_KEYS = ["ArrowRight", "KeyD", "KeyM", "Slash", "ShiftRight"];
+addEventListener("keydown", (e) => {
+  snd.wake(); if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"].includes(e.code)) e.preventDefault(); if (e.repeat) return; keys.add(e.code);
+  if (playing()) { if (LEFT_KEYS.includes(e.code)) { run.press(-1, true); hint.flips++; } if (RIGHT_KEYS.includes(e.code)) { run.press(1, true); hint.flips++; } if ((e.code === "Space" || e.code === "ArrowDown") && run.waiting()) charge = 0; }
+  if (e.code === "KeyR") spin(1);
+  if (e.code === "Escape") { if (ask) ask = false; else if (carry) { const k = carry; carry = null; if (k.orig) { run.parts.push(k.orig); run.build(); } } else if (picked) picked = 0; else if (intro) intro = false; else if (shopOpen && inShop()) shopOpen = false; else if (pause) pause = false; else if (screen === "game") pause = true; else if (screen === "book") go(back); else if (screen === "choose") go("title"); }
+  if (screen === "choose") { if (e.code === "ArrowRight") choice = (choice + 1) % 3; if (e.code === "ArrowLeft") choice = (choice + 2) % 3; }
+  if (e.code === "Enter" && !carry) { const order = ask ? ["yes"] : pause ? ["cont"] : screen === "title" ? ["resume", "new"] : screen === "choose" ? [`play${choice}`] : ["next", "again", "done", "go"]; const z = order.map((id) => v.zones.find((q) => q.id === id)).find(Boolean); z?.act?.(); }
+});
+addEventListener("keyup", (e) => { keys.delete(e.code); if (LEFT_KEYS.includes(e.code) && !LEFT_KEYS.some((k) => keys.has(k))) run.press(-1, false); if (RIGHT_KEYS.includes(e.code) && !RIGHT_KEYS.some((k) => keys.has(k))) run.press(1, false); if ((e.code === "Space" || e.code === "ArrowDown") && charge >= 0) fire(); });
+addEventListener("blur", () => { keys.clear(); if (bot === null) { run.press(-1, false); run.press(1, false); } charge = -1; });
+document.addEventListener("visibilitychange", () => { if (document.hidden && screen === "game" && run.phase === "play") pause = true; });
 
-/** The three faces have to be loaded before Pixi measures any text. */
-async function loadFonts() {
-  const faces = ['400 20px "Luckiest Guy"', '500 14px Nunito', '600 14px Nunito', '700 14px Nunito', '800 14px Nunito'];
-  await Promise.race([Promise.all(faces.map((f) => document.fonts.load(f))), new Promise((r) => setTimeout(r, 2500))]);
+// ---------- the clock ----------
+function heard(): void {
+  for (const e of run.events) {
+    live.on(e); if (bot) continue;
+    if (e.t === "hit") snd.hit(e.id, e.id === "boi" ? "boi" : part(e.id).kind); if (e.t === "sling") snd.sling(); if (e.t === "flip") snd.flip(); if (e.t === "letter") snd.letter(); if (e.t === "drain") snd.drain(); if (e.t === "grow") snd.level(); if (e.t === "bird" || e.t === "rocket" || e.t === "pour") snd.whoosh(); if (e.t === "say" && e.kind === "coin") snd.coin(); if (e.t === "ball") snd.fanfare();
+    if (e.t === "banner") live.say((UI as Record<string, string>)[e.key]!, { saved: "#3fa99f", timeUp: "#8a4fb0", extra: "#4a8fd4", party: "#e86d8d", letters: "#f79a3b" }[e.key] ?? C.red);
+    if (e.t === "goal") { live.say(UI.goalHit, "#5fae4a"); wonAt = clock; snd.fanfare(true); for (let i = 0; i < 5; i++) setTimeout(() => live.burst(80 + Math.random() * 480, 120 + Math.random() * 260, 26, [C.red, C.yellow, C.blue, C.green, C.pink, C.white], { kind: "bit", speed: 380, life: 1.3, r: 9 }), i * 130); if (run.round === ROUNDS && !run.endless) store.set(SAVE, null); score(); }
+    if (e.t === "lost") { wonAt = clock; snd.lost(); store.set(SAVE, null); score(); }
+  }
+  run.events.length = 0;
 }
-
-async function main() {
-  await loadFonts();
-  const game = new Game();
-  let hasRun = false;
-  try {
-    const saved = store.get(STORE);
-    const run = saved ? parseRun(saved) : null;
-    if (run) { game.load(run, themeById(store.get(THEME_KEY))?.id); hasRun = true; }
-  } catch { /* storage can be blocked; the game works without it */ }
-  // never while the attract table borrows the game, and not once the run has ended
-  const persist = () => { if (hasRun && !attract.on) store.set(STORE, JSON.stringify(game.save())); };
-
-  // the machine is picked for each run (it decides the look and what Big Boi does); until the first pick, the Factory stands in behind the picker
-  const chosen = hasRun ? themeById(game.machine) : null;
-  let theme: Theme = chosen ?? FACTORY;
-  let settings = loadSettings(store);
-  let calm = settings.calm;
-
-  const renderer = new Renderer(theme);
-  await renderer.init($('stage'));
-  const overlay = new FxOverlay(theme);
-  await overlay.init();
-  const audio = new AudioFx();
-  /** Points and coins fly from the part to the score and the money stack. */
-  const flyers = new Flyers(overlay, renderer, { coinLand: () => audio.coinLand() });
-  const odometer = new Odometer($('score'));
-  // the demo machine behind the main menu: it plays, it never saves
-  const attract = new Attract(game, {
-    score: (s) => renderer.onScore(s),
-    machine: (id) => { applyTheme(themeById(id) ?? FACTORY); menu.setMachine(id); },
-    gameOver: () => say('GAME OVER. INSERT COIN'),
-  });
-  const dial = new MultDial($('multDial'));
-
-  // ---- the Library: every part and decal this device has found, across runs ------------------------------------
-  const library = parseLibrary(store.get(LIBRARY_KEY));
-  /** Parts handed out by the Test Lab this session: nothing found there counts. */
-  const labUids = new Set<number>();
-  /** Note what the live run owns; anything new goes in the Library, and the display says so. */
-  function noteFound() {
-    if (!hasRun || attract.on) return;
-    if (game.sandbox) { for (const p of game.layout.parts) labUids.add(p.uid); return; }
-    const fresh = discover(library, ownedPartIds(game.layout.parts.filter((p) => !labUids.has(p.uid))), game.decals);
-    const names = [...fresh.parts.map((id) => PARTS[id].name), ...fresh.decals.map((id) => DECALS[id].name)];
-    if (!names.length) return;
-    store.set(LIBRARY_KEY, JSON.stringify(library));
-    say(names.length > 2 ? `${names.length} NEW IN THE LIBRARY` : `NEW IN THE LIBRARY: ${names.join(' AND ')}`);
+function score(): void { const b = best(); if (run.totalScore > (b[run.table] ?? 0)) { b[run.table] = run.totalScore; store.set(BEST, JSON.stringify(b)); } }
+let last = performance.now(), owed = 0;
+export const stats = { ms: 0, frames: 0 };
+function step(dt: number): void {
+  clock += dt; toast.t += dt; const want = shopOpen && inShop() && !carry && !run.testing ? 1 : 0; shopK = Math.max(0, Math.min(1, shopK + (want ? dt / 0.34 : -dt / 0.2)));
+  for (const f of flying) f.t += dt; flying = flying.filter((f) => f.t < 0.42);
+  if (!pause && !ask && (screen === "title" || screen === "game")) {
+    if (bot) { bot.play(dt); if (run.phase !== "play") { const t = run.table; run = demo(t); live = new Live(v, run); bot = new Bot(run, 0.8, 11 + Math.floor(clock)); } }
+    owed += dt; const n = Math.floor(owed * 240); owed -= n / 240; run.advance(n / 240); heard(); live.tick(dt);
+    if (charge >= 0) { charge = Math.min(1, charge + dt * 0.95); if (!run.waiting()) charge = -1; }
+    live.pull += ((charge >= 0 ? charge : 0) - live.pull) * Math.min(1, dt * (charge >= 0 ? 30 : 45));
   }
-  /** A Library entry's picture: in the menus' colours, or as its locked silhouette with the hint cut out. */
-  const libIcon = (kind: 'part' | 'decal' | 'boi', id: string, locked: boolean, cachedOnly = false) => {
-    const key = `lib:${theme.id}:${kind}:${id}:${locked ? 1 : 0}`;
-    let url = icons.get(key);
-    if (url || cachedOnly) return url ?? '';
-    if (kind === 'boi') url = boiURL(id as MachineId, 'happy');
-    else if (kind === 'decal') {
-      const d = DECALS[id as DecalId], c = renderer.decalIcon(d.look, d.rarity, 96);
-      url = (locked ? silhouette(c, renderer.decalArtIcon(d.look, 96), { lines: theme.ink }) : c).toDataURL();
-    } else {
-      const c = renderer.icon(id as PartId, 96, 96, { theme });
-      url = (locked ? silhouette(c, partHint(id as PartId)) : c).toDataURL();
-    }
-    icons.set(key, url);
-    return url;
-  };
-
-  // ---- feedback: P anywhere, or the menus' Feedback buttons. Made before anything else listens for keys, so the
-  // form gets every key first while it is open.
-  const feedback = new Feedback({
-    store,
-    canOpen: () => !tour.open && !menu.busy && !shopDrag && !carry && !ledgeDrag,
-    topics: () => {
-      const run = hasRun && !attract.on;
-      const mine = run ? [...new Set([...game.layout.parts.map((p) => (p.def === 'mega' ? BIG_BOIS[BIG_BOI_FOR[game.machine]].title : PARTS[p.def].name)), ...game.layout.parts.flatMap((p) => (p.inlay ? [PARTS[p.inlay].name] : []))])].sort() : [];
-      const stuck = run ? game.decals.map((d) => DECALS[d.id].name) : [];
-      const groups: TopicGroup[] = [{ label: 'The game', options: ['General', ...TOPICS] }];
-      if (mine.length) groups.push({ label: 'A part on your machine', options: mine.map((n) => `Part: ${n}`) });
-      if (stuck.length) groups.push({ label: 'A decal on your apron', options: stuck.map((n) => `Decal: ${n}`) });
-      const found = LIBRARY_PARTS.filter((id) => partKnown(library, id) && !mine.includes(PARTS[id].name)).map((id) => `Part: ${PARTS[id].name}`)
-        .concat(LIBRARY_DECALS.filter((id) => decalKnown(library, id) && !stuck.includes(DECALS[id].name)).map((id) => `Decal: ${DECALS[id].name}`));
-      if (found.length) groups.push({ label: 'Found in your Library', options: found });
-      // the part whose card is open is probably what it is about
-      const sel = selected !== null ? game.part(selected) : undefined;
-      return { groups, pick: run && sel ? `Part: ${sel.def === 'mega' ? BIG_BOIS[BIG_BOI_FOR[game.machine]].title : PARTS[sel.def].name}` : undefined };
-    },
-    snapshot: () => {
-      const where = menu.open ? (menu.paused ? `paused (${menu.screen})` : `menu (${menu.screen})`) : game.mode === 'workshop' ? 'workshop' : game.mode === 'round' ? 'playing a round' : game.mode;
-      if (!hasRun || attract.on) return { where };
-      const name = (p: PartInstance) => (p.def === 'mega' ? BIG_BOIS[BIG_BOI_FOR[game.machine]].title : PARTS[p.def].name) + (p.inlay ? ` (${PARTS[p.inlay].name})` : '');
-      return {
-        where, machine: themeById(game.machine)?.tagline ?? game.machine, round: game.round, money: game.money,
-        score: game.mode === 'workshop' ? undefined : Math.round(game.scorer.score), goal: game.scorer.goal, runScore: Math.round(game.runScore),
-        parts: countNames(game.placed.map(name)), toolbox: countNames(game.inventory.map(name)), decals: game.decals.map((d) => DECALS[d.id].name).join(', '),
-      };
-    },
-    face: (mood) => boiURL(game.machine ?? theme.id, mood),
-    // the game holds still while the form is open (main loop), and no key stays held down behind it
-    opened: () => { keys.clear(); $('tip').hidden = true; },
-    closed: () => { last = performance.now(); },
-  });
-
-  // ---- state shared by input, workshop and HUD ------------------------------------------------
-  const keys = new Set<string>();
-  let nudgePulse = 0;
-  /** An inventory part waiting to be placed: it follows the pointer until you click the table. */
-  let armed: number | null = null;
-  let selected: number | null = null;
-  let hover: number | null = null;
-  let hoverDecal: number | null = null;
-  let selectedDecal: number | null = null;
-  let dragFromInventory = false;
-  /** An offer being dragged out of the shop (slot null: the Test Lab catalog), and the angle R has turned it to. */
-  let shopDrag: { id: PartId; slot: number | null; x0: number; y0: number; moving: boolean; carry: boolean; el: HTMLElement; angle: number } | null = null;
-  /**
-   * A part being moved (the Move button on its card): it follows the pointer until the next click sets it down.
-   * `depth` is the undo history when it was picked up, so putting it back undoes the move and any turns.
-   */
-  let carry: { uid: number; moved: boolean; depth: number; fee: number } | null = null;
-  /** Where a decal's card points (the click that opened it); a part's card follows the part. */
-  let inspectAt: { x: number; y: number } | null = null;
-  /** The wall ledge being dragged up or down the left wall: where it would go, and where the grab started. */
-  let ledgeDrag: { dy: number; y: number } | null = null;
-  let hoverLedge = false;
-  let pointer: { x: number; y: number } | null = null;
-  /** Where a piece of decor would go under the pointer: into the decor screen at the head of the table, when it is over it. */
-  let pointerDecor: { x: number; y: number } | null = null;
-  /** Where a part of this type would go under the pointer: on the table, or (decor) into the decor screen. */
-  const spotFor = (id: PartId, cx: number, cy: number) => (isDecor(id) ? renderer.toDecor(cx, cy) : renderer.toSim(cx, cy));
-  let ledgerTimer = 0;
-  let lastMultBand = 1;
-  let lastStamp = 0;
-  const overlayEl = $('overlay');
-  $('stage').appendChild($('upgradeBox')); // the upgrade picker floats over the top of the table
-  const drawState: DrawState = { ghost: null, selectedUid: null, hoverUid: null, showHeat: false, hoverDecal: null, ledge: null };
-
-  /** The backbox's dot-matrix display says it: the message scrolls in from the right. */
-  const say = (text: string) => renderer.say(text);
-  const sayKey = (k: CalloutKey, vars?: Record<string, string | number>) => say(callout(k, vars));
-  say('INSERT COIN');
-
-  /** What the recipe sentences need to know: this part type's level and the run's upgrades. */
-  const ctxFor = (def: PartDef, inst?: PartInstance) => ({ level: inst ? game.scorer.levelOf(inst) : 0, mods: game.mods, machine: game.machine, types: new Set(game.placed.map((p) => p.def)).size, wizardNeed: wizardNeed(game.layout.parts) });
-  /** A part's definition on this run's machine (Big Boi's recipe depends on it). */
-  const defFor = (id: PartId) => defOn(id, game.machine);
-
-  // ---- theme: tokens to CSS, the backdrop, the baked icons ----------------------------------------
-  const icons = new Map<string, string>();
-  const iconURL = (id: PartId | 'ball' | 'button', w = 84, h = 100, t = theme) => {
-    const key = `${t.id}:${id}:${w}x${h}`;
-    let url = icons.get(key);
-    if (!url) { url = renderer.icon(id, w, h, { theme: t }).toDataURL(); icons.set(key, url); }
-    return url;
-  };
-
-  /** Big Boi pulling a face, in a machine's colours: the main menu's title wears him (he blinks, and minds being poked). */
-  const boiURL = (id: MachineId, mood: Mood) => {
-    const key = `boi:${id}:${mood}`;
-    let url = icons.get(key);
-    if (!url) { url = renderer.icon('mega', 150, 120, { theme: themeById(id) ?? FACTORY, st: { mood } }).toDataURL(); icons.set(key, url); }
-    return url;
-  };
-
-  function applyTheme(t: Theme) {
-    theme = t;
-    const root = document.documentElement.style;
-    for (const [k, v] of Object.entries(themeVars(t))) root.setProperty(k, v);
-    applyBackdrop(t);
-    renderer.setTheme(t);
-    overlay.setTheme(t);
-    audio.setTheme(t.id);
-    dial.build(t);
-    for (const cap of ['cashCap', 'startCap']) $(cap).innerHTML = `<img alt="" src="${iconURL('button', 64, 48)}">`;
-    ballsKey = '';
-    const bb = BIG_BOIS[BIG_BOI_FOR[t.id]];
-    $('themeRow').innerHTML = `<div class="machineInfo" style="background:${t.bg};color:${t.ink}"><b>${t.tagline}</b><span>${bb.title}${bb.ability ? `: ${bb.ability}` : ''}</span><span class="hint">The machine is picked for each run. Start a new run to change it.</span></div>`;
-    upgradeKey = '';
-    refreshWorkshop();
-  }
-  /** A new run on the chosen machine: its look, and its Big Boi. */
-  function pickTheme(id: string) {
-    const t = themeById(id);
-    if (!t) return;
-    store.set(THEME_KEY, t.id);
-    attract.stop();
-    menu.close();
-    overlayEl.hidden = true;
-    game.newRun(t.id as MachineId);
-    hasRun = true;
-    board.startRun();
-    armed = selected = null;
-    selectedDecal = null;
-    applyTheme(t);
-    persist();
-    afterRunChange();
-    const bb = BIG_BOIS[BIG_BOI_FOR[t.id]];
-    say(`${t.tagline}. ${bb.title.toUpperCase()}${bb.ability ? `. ${bb.ability.toUpperCase()}` : ''}`);
-  }
-  function setCalm(on: boolean) {
-    calm = on;
-    renderer.setCalm(on);
-    overlay.calm = on;
-    document.body.classList.toggle('calm', on);
-  }
-
-  // ---- workshop panels: shop, inventory, selected part ---------------------------------------------
-  const tipPlain = (html: string, cx: number, cy: number) => {
-    const tip = $('tip');
-    tip.className = 'card small';
-    tip.innerHTML = `<div class="plain">${html}</div>`;
-    tip.hidden = false;
-    placeTip(cx, cy);
-  };
-  /** The fee line under a picked part's buttons. */
-  const moveHint = (fee: number, broke: boolean, what: string) =>
-    broke ? `${what} costs $${fee} and you have $${game.money}.` : fee ? `${what} costs $${fee}, once a visit: after that it is free until the next round.` : `${what} is free right now.`;
-  /** A part's live line: what it did this round; decor says how it stands instead (it is never hit). */
-  const liveLine = (inst: PartInstance) => {
-    if (PARTS[inst.def].recipe.wizard && inst.placed) {
-      const w = game.scorer.wizardState();
-      const now = w.left > 0 ? `WIZARD MODE: ${Math.ceil(w.left)} s left` : w.fired ? 'Wizard Mode done this round' : `${w.lit} of ${w.need || wizardNeed(game.layout.parts)} types hit this ball`;
-      return `${now}. ${statsLine(game.scorer.ledger.get(inst.uid))}`;
-    }
-    if (PARTS[inst.def].recipe.capsule) { const c = PARTS[inst.def].recipe.capsule!; return game.capsuleRipe(inst) ? 'Ripe: remove it for a free legendary pick!' : `${inst.age ?? 0} of ${c.rounds} rounds on the table.`; }
-    if (!isDecor(inst.def)) return statsLine(game.scorer.ledger.get(inst.uid));
-    if (!inst.placed) return 'In the toolbox: put it in the decor screen to use it.';
-    const r = PARTS[inst.def].recipe;
-    if (r.clock) { const t = game.scorer.label(inst); return t === 'MIDNIGHT' ? 'Midnight Madness: every hit pays double!' : `The clock says ${t}. Midnight comes at ${r.clock.hits} hits.`; }
-    if (r.altar) {
-      const a = game.scorer.altarOf(inst), now = game.scorer.ritualNow();
-      return now ? `${RITUAL_NAMES[now.kind]} under way: ${Math.ceil(now.left)} s left.` : `${a.sets} of ${r.altar.sets} sets towards the next ritual: a ${RITUAL_NAMES[a.next]} (strength ${a.strength + 1}).`;
-    }
-    return 'Working: it is in the decor screen.';
-  };
-  const tipPart = (def: PartDef, inst: PartInstance | undefined, cx: number, cy: number, live: boolean) => {
-    const tip = $('tip');
-    tip.className = 'card tipcard';
-    tip.style.setProperty('--head', roleVar(def.id));
-    const row = inst ? game.scorer.ledger.get(inst.uid) : undefined;
-    tip.innerHTML = partCard(def, inst, { ...ctxFor(def, inst), scorer: live ? game.scorer : undefined, mult: game.scorer.mult }, {
-      stats: live && inst ? liveLine(inst) : live ? statsLine(row) : undefined,
-      keys: inst?.fixed ? 'part of every machine: it stays where it is' : live ? (game.editable ? `click it to move, store or sell it${inst && game.moveFee(inst) ? ` · moving costs $${game.moveFee(inst)}` : ''}` : 'in the workshop: click it to move, store or sell it') : isDecor(def.id) ? (inst ? 'click it, then the decor screen' : 'drag it into the decor screen, or Buy to put it in the toolbox') : inst ? 'click it, then the table · R turns it' : 'drag it onto the table (R turns it), or Buy to put it in the toolbox',
-    });
-    tip.hidden = false;
-    placeTip(cx, cy);
-  };
-
-  function offerHtml(id: PartId, price: number | null, index: number | null) {
-    const def = PARTS[id];
-    const locked = index !== null && game.isLocked(index);
-    const btn = index === null
-      ? `<button class="buy" data-add="${id}">Add</button>`
-      : `${price! < def.cost ? `<s>$${def.cost}</s>` : ''}<button class="buy" data-buy="${index}" ${game.canAfford(price!) && game.editable && game.hasRoomFor(id) ? '' : 'disabled'}>$${price}</button>`;
-    const lock = index === null ? '' : `<button class="lock ${locked ? 'on' : ''}" data-lock="${index}" title="${locked ? 'Locked: it stays for the next round. Click to unlock' : 'Lock it: it stays for the next round (and through rerolls)'}">${locked ? 'LOCKED' : 'LOCK'}</button>`;
-    return `<div class="offer r-${def.rarity} ${locked ? 'locked' : ''}" data-id="${id}"${index === null ? '' : ` data-slot="${index}"`}><div class="plinth" style="background:var(--role-${id}-tint)"><img alt="" src="${iconURL(id, 64, 64)}">${rarityChip(def.rarity)}${packTag(def) ? `<span class="pack" title="One offer: a pack of ${def.pack}">${packTag(def)}</span>` : ''}</div>
-      <div class="name">${def.name}</div><div class="buyrow">${btn}</div>${lock}<div class="blurb">${def.blurb}${def.tags.includes('long') && !game.tableRoomFor(id) ? '<span class="room">Needs room: move or scrap a part first.</span>' : ''}</div></div>`;
-  }
-
-  /**
-   * A burst Piñata or a dug-up Time Capsule: three parts to take one of, free, as a pop-up (src/ui/prizePick.ts).
-   * Put away with Later, the prize waits behind a button at the top of the shop.
-   */
-  function renderPrize() {
-    prizePicker.update();
-    const box = $('prize');
-    box.hidden = !prizePicker.waiting;
-    if (box.hidden) return;
-    const capsule = game.shop.prizeFrom === 'capsule';
-    box.innerHTML = `<button class="prizeChip" id="btnPrize"><img alt="" src="${iconURL(capsule ? 'capsule' : 'pinata', 48, 48)}"><span><b class="disp">${capsule ? 'Capsule prize' : 'Piñata prize'}</b><small>Take one part, free</small></span><span class="go disp">Open</span></button>`;
-    ($('btnPrize') as HTMLButtonElement).onclick = () => { audio.unlock(); prizePicker.reopen(); renderPrize(); };
-  }
-
-  /** Test Lab: every part in the game, free, instead of 4 rotating offers. */
-  function renderCatalog() {
-    $('shopMoney').textContent = '$∞';
-    ($('btnReroll') as HTMLButtonElement).hidden = true;
-    const box = $('offers');
-    box.className = 'catalog';
-    box.innerHTML = SHOP_IDS.map((id) => offerHtml(id, null, null)).join('');
-    bindOfferTips(box);
-    for (const b of box.querySelectorAll<HTMLButtonElement>('button[data-add]')) {
-      b.onclick = () => {
-        audio.unlock();
-        const part = game.grant(b.dataset.add as PartId);
-        if (!part) return;
-        armed = part.uid;
-        selected = part.uid;
-        audio.place();
-        sayKey('buy');
-        persist();
-        refreshWorkshop();
-      };
-    }
-  }
-  function bindOfferTips(box: HTMLElement) {
-    box.querySelectorAll<HTMLElement>('.offer[data-id]').forEach((el) => {
-      const def = PARTS[el.dataset.id as PartId];
-      el.onmouseenter = (e) => { if (!shopDrag) tipPart(def, undefined, e.clientX, e.clientY, false); };
-      el.onmousemove = (e) => { if (!shopDrag) placeTip(e.clientX, e.clientY); };
-      el.onmouseleave = () => { $('tip').hidden = true; };
-      el.addEventListener('pointerdown', (e) => {
-        if ((e.target as HTMLElement).closest('button') || !game.editable || e.button !== 0) return;
-        const slot = el.dataset.slot === undefined ? null : Number(el.dataset.slot);
-        if (slot !== null && !game.canAfford(game.priceAt(slot))) { sayKey('broke'); return; }
-        audio.unlock();
-        e.preventDefault();
-        if (shopDrag?.carry) return; // the capture handler deals with a click while something is in hand
-        shopDrag = { id: def.id, slot, x0: e.clientX, y0: e.clientY, moving: false, carry: false, el, angle: 0 };
-      });
-    });
-  }
-
-  let lastStock: unknown = null;
-  function renderShop() {
-    $('shopBox').classList.toggle('locked', !game.editable);
-    if (game.sandbox) { renderCatalog(); return; }
-    $('offers').className = '';
-    const rb = $('btnReroll') as HTMLButtonElement;
-    rb.hidden = false;
-    rb.textContent = game.rerollCost ? `REROLL $${game.rerollCost}` : 'REROLL';
-    rb.disabled = !game.canAfford(game.rerollCost) || !game.editable;
-    $('offers').innerHTML = game.shop.offers.map((id, i) => (id ? offerHtml(id, game.priceAt(i), i) : `<div class="offer sold">Sold</div>`)).join('');
-    renderPrize();
-    for (const b of $('offers').querySelectorAll<HTMLButtonElement>('button[data-lock]')) {
-      b.onclick = (e) => {
-        e.stopPropagation();
-        const slot = Number(b.dataset.lock);
-        if (game.toggleLock(slot)) { audio.place(); say(game.isLocked(slot) ? 'LOCKED. IT WAITS FOR YOU' : 'UNLOCKED'); persist(); }
-        else say(`YOU CAN LOCK ${game.lockSlots}. UNLOCK ONE FIRST`);
-        renderShop();
-      };
-    }
-    // fresh stock (a new round, a reroll, a new run) rolls down onto the shelf one card at a time, with a tick each
-    if (game.shop.offers !== lastStock && game.editable) {
-      lastStock = game.shop.offers;
-      $('offers').querySelectorAll<HTMLElement>('.offer').forEach((el, i) => {
-        el.classList.add('roll');
-        el.style.animationDelay = `${i * 0.09}s`;
-        el.addEventListener('animationend', () => el.classList.remove('roll'), { once: true });
-        setTimeout(() => audio.shopRoll(i), i * 90);
-      });
-    }
-    bindOfferTips($('offers'));
-    for (const b of $('offers').querySelectorAll<HTMLButtonElement>('button[data-buy]')) {
-      b.onclick = () => {
-        audio.unlock();
-        const part = game.buy(Number(b.dataset.buy));
-        if (!part) { sayKey('broke'); return; }
-        armed = part.uid;
-        selected = part.uid;
-        audio.buy();
-        sayKey('buy');
-        persist();
-        refreshWorkshop();
-      };
-    }
-  }
-
-  function renderInventory() {
-    const inv = game.inventory;
-    const cells = inv.map((p) => `<div class="item ${armed === p.uid ? 'armed' : ''} ${selected === p.uid ? 'sel' : ''}" data-uid="${p.uid}"><img alt="${PARTS[p.def].name}" src="${iconURL(p.def, 64, 64)}">${p.fresh ? '<span class="new">NEW</span>' : ''}</div>`);
-    const slots = Math.max(game.toolboxSlots, Math.ceil(inv.length / 4) * 4); // the Test Lab has no limit
-    $('inventory').innerHTML = cells.join('') + '<div class="item empty"></div>'.repeat(slots - inv.length);
-    // a part picked up from the toolbox can be sold right there: the latch becomes a Sell button with its price
-    const held = selected !== null ? inv.find((p) => p.uid === selected) : undefined;
-    const sell = $('toolSell') as HTMLButtonElement;
-    sell.hidden = !held || !game.editable;
-    $('inventoryBox').classList.toggle('selling', !sell.hidden);
-    if (held) {
-      sell.textContent = removeLabel(held).toUpperCase();
-      sell.onclick = () => removePart(held);
-    }
-    for (const el of $('inventory').querySelectorAll<HTMLElement>('.item[data-uid]')) {
-      const part = game.part(Number(el.dataset.uid))!;
-      el.onmouseenter = (e) => tipPart(PARTS[part.def], part, e.clientX, e.clientY, false);
-      el.onmouseleave = () => { $('tip').hidden = true; };
-      el.addEventListener('pointerdown', (e) => {
-        audio.unlock();
-        e.preventDefault();
-        $('tip').hidden = true;
-        const uid = Number(el.dataset.uid);
-        armed = armed === uid && !dragFromInventory ? null : uid;
-        if (armed !== null) audio.pickUp();
-        selected = uid;
-        selectedDecal = null;
-        dragFromInventory = armed !== null;
-        refreshWorkshop();
-      });
-    }
-  }
-
-  /**
-   * The picked part's card, pinned next to it on the table: what it pays, its dial, and what you can do with it
-   * (Move and To toolbox say what they cost). A decal clicked on the apron gets the same card, with Peel.
-   */
-  function renderInspect() {
-    const card = $('inspect');
-    const inst = selected !== null && !carry ? game.part(selected) : undefined;
-    const decal = selectedDecal !== null ? game.decals[selectedDecal] : undefined;
-    const part = inst?.placed ? inst : undefined;
-    card.hidden = !game.editable || (!part && !decal);
-    if (card.hidden) return;
-    if (decal) {
-      card.className = 'card tipcard inspect';
-      card.style.removeProperty('--head');
-      card.innerHTML = `<button class="ix" aria-label="Close">×</button>${decalCard(decal, null)}<div class="btnrow acts"><button id="btnPeel">Peel it off</button></div>`;
-      $('btnPeel').onclick = () => {
-        const name = DECALS[decal.id].name.toUpperCase();
-        if (game.peel(selectedDecal!)) { selectedDecal = null; audio.remove(); say(`${name} PEELED. GONE FOR GOOD`); persist(); afterHistory(); }
-      };
-    } else if (part) {
-      const def = defFor(part.def);
-      const fee = game.moveFee(part), broke = fee > game.money, scrap = -game.removeValue(part) > game.money;
-      const price = `<span class="fee ${fee ? '' : 'free'}">${fee ? `$${fee}` : 'free'}</span>`;
-      card.className = 'card tipcard inspect';
-      card.style.setProperty('--head', roleVar(def.id));
-      card.innerHTML = `<button class="ix" aria-label="Close">×</button>${partCard(def, part, { ...ctxFor(def, part), scorer: game.scorer, mult: game.scorer.mult }, { recipe: false, compact: true })}
-        ${def.dials.map((d) => `<div class="dial"><div class="row2"><span>${d.label}</span><b id="dv-${d.id}">${d.fmt ? d.fmt(dialValue(part, d.id)) : dialValue(part, d.id)}</b></div>
-          <input data-dial="${d.id}" type="range" min="${d.min}" max="${d.max}" step="${d.step}" value="${dialValue(part, d.id)}" /><div class="hint">${d.tradeoff}</div></div>`).join('')}
-        <div class="stats" id="selLive">${liveLine(part)}</div>
-        ${def.recipe.well ? `<div class="btnrow"><button id="btnWish" ${game.wishesLeft(part) > 0 && game.money >= 1 ? '' : 'disabled'} title="Every $1 in it: +${def.recipe.well.points} to its hits and +${def.recipe.well.mult} Mult a hit, for the rest of the run">Throw in $1 (${game.wishesLeft(part)} left this visit)</button></div>` : ''}
-        ${part.fixed ? '<div class="hint">Part of every machine: it stays where it is.</div>' : `<div class="btnrow acts">
-          ${isDecor(def.id) ? '' : `<button id="btnMove" ${broke ? 'disabled' : ''} title="Pick it up and click the table to set it down${def.rotatable ? ' (R or the wheel turns it)' : ''}">Move ${price}</button>`}
-          <button id="btnStore" ${broke ? 'disabled' : ''}>To toolbox ${price}</button>
-          <button id="btnSell" class="sell" ${scrap ? 'disabled' : ''}>${removeLabel(part)}</button>
-        </div>
-        <div class="hint feehint">${moveHint(fee, broke, isDecor(def.id) ? 'Taking it out' : 'Moving it')}</div>`}`;
-      for (const input of card.querySelectorAll<HTMLInputElement>('input[data-dial]')) {
-        for (const ev of ['pointerdown', 'keydown'] as const) input.addEventListener(ev, () => game.checkpoint());
-        input.oninput = () => {
-          const d = def.dials.find((x) => x.id === input.dataset.dial)!;
-          game.setDial(part.uid, d.id, Number(input.value));
-          $(`dv-${d.id}`).textContent = d.fmt ? d.fmt(Number(input.value)) : input.value;
-          // what it pays follows the dial
-          const now = card.querySelector('.now'), math = card.querySelector('.math');
-          const fresh = partCard(def, part, { ...ctxFor(def, part), scorer: game.scorer, mult: game.scorer.mult }, { recipe: false, compact: true });
-          const pick = (cls: string) => fresh.match(new RegExp(`<div class="${cls}[^"]*">([\\s\\S]*?)</div>`))?.[1];
-          if (now) now.innerHTML = pick('now') ?? now.innerHTML;
-          if (math) math.innerHTML = pick('math') ?? math.innerHTML;
-          persist();
-        };
-      }
-      const wishBtn = card.querySelector<HTMLButtonElement>('#btnWish');
-      if (wishBtn) wishBtn.onclick = () => { if (game.wish(part.uid)) { audio.coinLand(); say('MAKE A WISH'); persist(); refreshWorkshop(); } };
-      if (!part.fixed) {
-        // decor has one place to be (the decor screen), so it has no Move: only out to the toolbox, or away
-        const move = card.querySelector<HTMLButtonElement>('#btnMove');
-        if (move) move.onclick = () => startMove(part.uid);
-        $('btnStore').onclick = () => storeSelected();
-        $('btnSell').onclick = () => removePart(part);
-      }
-    }
-    card.querySelector<HTMLButtonElement>('.ix')!.onclick = () => { selected = null; selectedDecal = null; refreshWorkshop(); };
-    placeInspect(true);
-  }
-
-  /** Keep the card beside its part (to the right, or the left at the edge), on screen. */
-  let inspectPos = '';
-  function placeInspect(force = false) {
-    const card = $('inspect');
-    if (card.hidden) return;
-    const inst = selected !== null ? game.part(selected) : undefined;
-    let ax: number, ay: number, gap: number;
-    if (inst?.placed && selectedDecal === null) {
-      const c = renderer.toClient(inst.x, inst.y, 0.5), e = renderer.toClient(inst.x + footprint(PARTS[inst.def]), inst.y, 0.5);
-      ax = c.x; ay = c.y; gap = Math.abs(e.x - c.x) + 16;
-    } else if (inspectAt) { ax = inspectAt.x; ay = inspectAt.y; gap = 28; } else return;
-    const w = card.offsetWidth, h = card.offsetHeight;
-    let left = ax + gap;
-    if (left + w > innerWidth - 8) left = ax - gap - w;
-    left = Math.max(8, Math.min(left, innerWidth - w - 8));
-    const top = Math.max(8, Math.min(ay - h * 0.3, innerHeight - h - 8));
-    const key = `${Math.round(left)}|${Math.round(top)}`;
-    if (key === inspectPos && !force) return;
-    inspectPos = key;
-    card.style.left = `${Math.round(left)}px`;
-    card.style.top = `${Math.round(top)}px`;
-  }
-
-  /** Move: the part comes off its spot and follows the pointer; the next click on the table sets it down. */
-  function startMove(uid: number) {
-    const inst = game.part(uid);
-    if (!inst || inst.fixed || !inst.placed || !game.editable) return;
-    const fee = game.moveFee(inst);
-    if (fee > game.money) { say(`MOVING IT COSTS $${fee}`); return; }
-    carry = { uid, moved: false, depth: game.historyDepth, fee };
-    selected = uid;
-    selectedDecal = null;
-    $('tip').hidden = true;
-    audio.pickUp();
-    say(fee ? `MOVING IT COSTS $${fee}. CLICK TO SET IT DOWN` : 'CLICK TO SET IT DOWN');
-    refreshWorkshop();
-  }
-  /** Set the carried part down where it is. */
-  function putDown() {
-    if (!carry) return;
-    const paid = carry.moved ? carry.fee : 0;
-    carry = null;
-    audio.place();
-    if (paid) say(`MOVED FOR $${paid}`);
-    persist();
-    refreshWorkshop();
-  }
-  /** Put the carried part back where it was picked up (and undo any turns): nothing is paid. */
-  function dropCarry() {
-    if (!carry) return;
-    const depth = carry.depth;
-    carry = null;
-    while (game.historyDepth > depth && game.undo()) { /* back to where it was */ }
-    persist();
-  }
-
-  /** The remove button: a part bought this visit goes back for what it cost; any other costs the scrap fee. */
-  function removeLabel(inst: PartInstance) {
-    const v = game.removeValue(inst);
-    return v > 0 ? `Return +$${v}` : v < 0 ? `Scrap −$${-v}` : 'Remove';
-  }
-
-  function removePart(inst: PartInstance) {
-    const value = game.sell(inst.uid);
-    if (value === null) { say(`SCRAPPING IT COSTS $${-game.removeValue(inst)}`); return; }
-    selected = armed = null;
-    audio.remove();
-    say(value > 0 ? `RETURNED FOR $${value}` : value < 0 ? `SCRAPPED FOR $${-value}. NO REFUNDS ON FEELINGS` : 'REMOVED');
-    persist();
-    refreshWorkshop();
-  }
-
-  function storeSelected() {
-    if (selected == null || !game.editable) return;
-    const inst = game.part(selected);
-    if (inst?.placed && game.moveFee(inst) > game.money) { say(`MOVING IT COSTS $${game.moveFee(inst)}`); return; }
-    const sold = game.store(selected);
-    if (sold !== null) selected = null;
-    audio.remove();
-    if (sold === null) sayKey('store');
-    persist();
-    refreshWorkshop();
-  }
-  /** Anything the full toolbox had to sell (a store, an upgrade's free part, a layout slot) gets said out loud. */
-  function reportSold() {
-    if (!game.soldOverflow.length) return;
-    const total = game.soldOverflow.reduce((a, s) => a + s.refund, 0);
-    const names = game.soldOverflow.map((s) => PARTS[s.def].name.toUpperCase()).join(', ');
-    say(`TOOLBOX FULL. SOLD ${names} FOR $${total}`);
-    game.soldOverflow = [];
-  }
-
-  // ---- the decal selection screen after a boss, and the boss panel on the scoreboard ----------------
-  let upgradeKey = '';
-  /** The reveal after a boss: BOSS BEATEN, three sticker cards, and the pick flies onto the apron (src/ui/decalPick.ts). */
-  const picker = new DecalPicker($('upgradeBox'), { game, renderer, audio, say, changed: () => afterHistory() });
-  function renderUpgrades() {
-    picker.update();
-  }
-  const prizeRoot = Object.assign(document.createElement('div'), { id: 'prizeBox' });
-  const prizePicker = new PrizePicker(prizeRoot, {
-    game, audio, say, icon: (id, size) => iconURL(id, size, size),
-    taken: (part) => { armed = part.uid; selected = part.uid; afterHistory(); },
-    changed: () => renderPrize(),
-  });
-
-  let bossKey = '';
-  /** The next boss, named on the scoreboard: you see it coming and can build for it. */
-  function renderBoss() {
-    const { round, boss } = game.nextBoss;
-    const now = round === game.round;
-    const key = `${round}|${boss.id}|${now}`;
-    if (key === bossKey) return;
-    bossKey = key;
-    const box = $('bossBox');
-    box.classList.toggle('now', now);
-    box.classList.toggle('final', boss.final);
-    box.innerHTML = `<div class="lbl">${now ? (boss.final ? 'Final boss: this round' : 'Boss: this round') : `${boss.final ? 'Final boss' : 'Next boss'}: round ${round}`}</div><b class="disp">${boss.name}</b><span>${boss.text}</span>`;
-    box.onmouseenter = (e) => { const tip = $('tip'); tip.className = 'card tipcard'; tip.innerHTML = bossCard(boss, round, now); tip.hidden = false; placeTip(e.clientX, e.clientY); };
-    box.onmousemove = (e) => placeTip(e.clientX, e.clientY);
-    box.onmouseleave = () => { $('tip').hidden = true; };
-  }
-
-  function refreshWorkshop() {
-    reportSold();
-    noteFound();
-    if (carry && !game.part(carry.uid)?.placed) carry = null; // the part in hand was stored, sold or undone away
-    if (selectedDecal !== null && !game.decals[selectedDecal]) selectedDecal = null;
-    renderUpgrades();
-    renderBoss();
-    renderShop();
-    renderInventory();
-    renderInspect();
-    updateStepper(); // the Play Round button follows a pick or a skip at once, not on the next frame
-  }
-
-  // ---- buying: drag an offer, or click it to pick it up, then drop it on the table (it lands on the board) or on
-  // the toolbox. Nothing is paid until it is dropped; a right-click or Esc puts it back. Buy still goes to the toolbox.
-  const dropShop = (d: NonNullable<typeof shopDrag>, cx: number, cy: number): boolean => {
-    const over = document.elementFromPoint(cx, cy);
-    let part: PartInstance | null = null;
-    if (over === canvas) {
-      const p = spotFor(d.id, cx, cy);
-      part = d.slot === null ? game.grantAndPlace(d.id, p.x, p.y, d.angle) : game.buyAndPlace(d.slot, p.x, p.y, d.angle);
-      if (part) { selected = part.uid; if (d.slot !== null) audio.buy(); audio.place(); sayKey('place'); placedTip(part.uid); } else { say(isInlay(d.id) ? 'DROP IT ON A PART IT FITS' : isDecor(d.id) ? (game.decor.length ? 'ONE DECOR AT A TIME: STORE THE OTHER FIRST' : 'DECOR GOES IN THE SCREEN UP TOP') : 'NO ROOM THERE'); return false; }
-    } else if (over?.closest('#inventoryBox')) {
-      part = d.slot === null ? game.grant(d.id, d.angle) : game.buy(d.slot, d.angle);
-      if (part) { selected = part.uid; audio.buy(); sayKey('buy'); } else { say(d.slot !== null && !game.hasRoomFor(d.id) ? 'TOOLBOX FULL. DROP IT ON THE TABLE' : 'CANNOT AFFORD IT'); return false; }
-    } else return false;
-    persist();
-    return true;
-  };
-  /**
-   * Where a pack carried from the shop would spread if it were dropped here: the spots of the other pieces on the
-   * table and how many go to the toolbox; null if some piece fits nowhere (the drop would be refused). Worked out
-   * again only when the spot or the machine changes.
-   */
-  let spreadKey = '', spreadAt: { table: { x: number; y: number }[]; toolbox: number } | null | undefined;
-  function packPreview(d: NonNullable<typeof shopDrag>, at: { x: number; y: number }) {
-    if (d.slot === null || (PARTS[d.id].pack ?? 1) < 2 || !game.canDropAt(d.id, at.x, at.y)) return undefined;
-    const key = `${d.id}|${at.x.toFixed(2)}|${at.y.toFixed(2)}|${game.historyDepth}|${game.inventory.length}`;
-    if (key !== spreadKey) {
-      spreadKey = key;
-      const spots = game.packSpots(d.id, at.x, at.y);
-      spreadAt = spots && { table: spots.slice(1).filter((s): s is { x: number; y: number } => !!s), toolbox: spots.filter((s) => !s).length };
-    }
-    return spreadAt;
-  }
-  const endShop = () => {
-    if (!shopDrag) return;
-    shopDrag.el.classList.remove('dragging');
-    shopDrag = null;
-    $('inventoryBox').classList.remove('drop');
-    refreshWorkshop();
-  };
-  addEventListener('pointermove', (e) => {
-    if (!shopDrag) return;
-    if (!shopDrag.moving && !shopDrag.carry && Math.hypot(e.clientX - shopDrag.x0, e.clientY - shopDrag.y0) > 6) {
-      shopDrag.moving = true;
-      shopDrag.el.classList.add('dragging');
-      $('tip').hidden = true;
-      armed = null;
-      audio.pickUp();
-    }
-    if (!shopDrag.moving && !shopDrag.carry) return;
-    const over = document.elementFromPoint(e.clientX, e.clientY);
-    pointer = over === canvas ? renderer.toSim(e.clientX, e.clientY) : null;
-    pointerDecor = over === canvas ? renderer.toDecor(e.clientX, e.clientY) : null;
-    $('inventoryBox').classList.toggle('drop', !!over?.closest('#inventoryBox'));
-  });
-  addEventListener('pointerup', (e) => {
-    const d = shopDrag;
-    if (!d || e.button !== 0) return;
-    if (d.moving) { dropShop(d, e.clientX, e.clientY); endShop(); return; }
-    if (!d.carry) { // a click: it stays in hand until it is dropped or put back
-      d.carry = true;
-      d.el.classList.add('dragging');
-      $('tip').hidden = true;
-      armed = null;
-      audio.pickUp();
-    }
-  });
-  // while an offer is in hand, the next click drops it (or a right-click puts it back)
-  addEventListener('pointerdown', (e) => {
-    const d = shopDrag;
-    if (!d?.carry) return;
-    if ((e.target as HTMLElement).closest('.offer') === d.el && e.button === 0) { endShop(); e.stopPropagation(); return; }
-    if (e.button !== 0) { endShop(); e.stopPropagation(); return; }
-    const over = document.elementFromPoint(e.clientX, e.clientY);
-    if (over === canvas || over?.closest('#inventoryBox')) {
-      e.stopPropagation();
-      e.preventDefault();
-      if (dropShop(d, e.clientX, e.clientY)) endShop();
-      return;
-    }
-    if (!(e.target as HTMLElement).closest('.offer')) endShop();
-  }, true);
-  addEventListener('contextmenu', (e) => {
-    if (shopDrag || carry || armed !== null) { e.preventDefault(); cancelHold(); }
-  });
-  /** Right-click or Esc: whatever is in hand goes back where it came from. */
-  function cancelHold() {
-    if (shopDrag) { endShop(); audio.remove(); }
-    if (carry) { dropCarry(); audio.remove(); }
-    armed = null;
-    refreshWorkshop();
-  }
-
-  // ---- pointer: place, select, drag, store -------------------------------------------------------
-  const canvas = renderer.app.canvas;
-  const hitPart = (x: number, y: number, parts = game.placed) => {
-    let best: PartInstance | undefined, bd = 1e9;
-    for (const p of parts) {
-      const d = Math.hypot(p.x - x, p.y - y);
-      if (d <= footprint(PARTS[p.def]) + 0.3 && d < bd) { best = p; bd = d; }
-    }
-    return best;
-  };
-  /** The part under the pointer: one on the table, else the decor in the decor screen. */
-  const hitAt = (cx: number, cy: number) => {
-    const p = renderer.toSim(cx, cy);
-    return hitPart(p.x, p.y) ?? (onDecorSlot(p.x, p.y) ? game.decor[0] : undefined);
-  };
-
-  /** Is a sim point on the wall ledge? (Its handle is a little fatter than the rail.) */
-  const onLedge = (x: number, y: number) => {
-    const s = ledgeSeg(game.layout.ledge);
-    const dx = s.x2 - s.x1, dy = s.y2 - s.y1, u = Math.max(0, Math.min(1, ((x - s.x1) * dx + (y - s.y1) * dy) / (dx * dx + dy * dy)));
-    return Math.hypot(x - (s.x1 + u * dx), y - (s.y1 + u * dy)) < 0.9;
-  };
-
-  // a part on the table is picked with a click (its card opens beside it); it only moves with the card's Move button
-  canvas.addEventListener('pointerdown', (e) => {
-    audio.unlock();
-    if (!game.editable || e.button !== 0) return;
-    const p = renderer.toSim(e.clientX, e.clientY);
-    pointer = p;
-    pointerDecor = renderer.toDecor(e.clientX, e.clientY);
-    if (carry) { putDown(); return; } // a part being moved: this click sets it down where it is
-    if (armed === null && !hitAt(e.clientX, e.clientY) && onLedge(p.x, p.y)) {
-      const y = game.layout.ledge ?? LEDGE.default;
-      ledgeDrag = { dy: y - p.y, y };
-      canvas.setPointerCapture(e.pointerId);
-      audio.pickUp();
-      return;
-    }
-    if (armed !== null) {
-      const a = spotFor(game.part(armed)?.def ?? 'pop', e.clientX, e.clientY);
-      if (game.place(armed, a.x, a.y, true)) {
-        selected = game.part(armed) ? armed : game.lastInlaid; // a gem went into a part: select the part
-        armed = null;
-        audio.place();
-        sayKey('place');
-        persist();
-        if (selected !== null) placedTip(selected);
-      } else if (isInlay(game.part(armed)?.def ?? 'pop')) say('DROP IT ON A PART IT FITS');
-    } else {
-      const hit = hitAt(e.clientX, e.clientY);
-      const decal = renderer.decalAt(e.clientX, e.clientY);
-      if (hit) {
-        selected = selected === hit.uid ? null : hit.uid; // a second click closes its card
-        selectedDecal = null;
-        $('tip').hidden = true;
-      } else if (decal !== null && game.decals[decal]) {
-        selectedDecal = selectedDecal === decal ? null : decal;
-        inspectAt = { x: e.clientX, y: e.clientY };
-        selected = null;
-        $('tip').hidden = true;
-      } else { selected = null; selectedDecal = null; }
-    }
-    refreshWorkshop();
-  });
-  canvas.addEventListener('pointermove', (e) => {
-    pointer = renderer.toSim(e.clientX, e.clientY);
-    pointerDecor = renderer.toDecor(e.clientX, e.clientY);
-    hover = hitAt(e.clientX, e.clientY)?.uid ?? null;
-    hoverLedge = hover === null && game.editable && (ledgeDrag !== null || onLedge(pointer.x, pointer.y));
-    if (ledgeDrag) ledgeDrag.y = clampLedge(pointer.y + ledgeDrag.dy);
-    hoverDecal = hover === null ? renderer.decalAt(e.clientX, e.clientY) : null;
-    if (carry && game.editable) {
-      const q = isDecor(game.part(carry.uid)?.def ?? 'pop') ? pointerDecor! : pointer;
-      if (game.place(carry.uid, q.x, q.y, !carry.moved)) carry.moved = true;
-    }
-    showTip(e.clientX, e.clientY);
-  });
-  canvas.addEventListener('pointerup', () => {
-    if (!ledgeDrag) return;
-    const y = ledgeDrag.y;
-    ledgeDrag = null;
-    if (y !== (game.layout.ledge ?? LEDGE.default)) {
-      if (game.moveLedge(y)) { audio.place(); say('LEDGE MOVED. THE BALL WILL NOTICE'); persist(); } else say('NO ROOM THERE');
-    }
-    refreshWorkshop();
-  });
-  canvas.addEventListener('pointerleave', () => {
-    pointer = null; pointerDecor = null; hover = null; hoverDecal = null; hoverLedge = false; $('tip').hidden = true;
-    // a part being moved goes back to its spot when the pointer leaves the table
-    if (carry) { dropCarry(); refreshWorkshop(); }
-  });
-  canvas.addEventListener('contextmenu', (e) => { e.preventDefault(); });
-  canvas.addEventListener('wheel', (e) => {
-    if (!game.editable || !(shopDrag?.moving || shopDrag?.carry || armed !== null || carry || selected !== null)) return;
-    e.preventDefault();
-    turn(e.deltaY < 0 ? 1 : -1);
-  }, { passive: false });
-  /** R or the wheel: turn whatever is in hand (an offer, a toolbox part, a part being moved), or the picked part, by 15°. */
-  function turn(dir: number) {
-    if (!game.editable) return;
-    const step = dir * (Math.PI / 12);
-    if (shopDrag && (shopDrag.moving || shopDrag.carry)) {
-      if (PARTS[shopDrag.id].rotatable) { const TAU = Math.PI * 2; shopDrag.angle = (((shopDrag.angle + step) % TAU) + TAU) % TAU; }
-      return;
-    }
-    const uid = armed ?? carry?.uid ?? selected;
-    if (uid == null) return;
-    game.rotate(uid, step);
-    if (!carry) persist();
-  }
-  // dragging an inventory part onto the table: release over the canvas to place it
-  addEventListener('pointerup', (e) => {
-    if (!dragFromInventory || armed === null) { dragFromInventory = false; return; }
-    dragFromInventory = false;
-    if (e.target === canvas) {
-      const p = spotFor(game.part(armed)?.def ?? 'pop', e.clientX, e.clientY);
-      if (game.place(armed, p.x, p.y, true)) {
-        selected = game.part(armed) ? armed : game.lastInlaid;
-        armed = null;
-        audio.place();
-        sayKey('place');
-        persist();
-        refreshWorkshop();
-        if (selected !== null) placedTip(selected);
-      } else if (isInlay(game.part(armed)?.def ?? 'pop')) say('DROP IT ON A PART IT FITS');
-    }
-  });
-
-  function placeTip(cx: number, cy: number) {
-    const tip = $('tip');
-    const w = tip.offsetWidth, h = tip.offsetHeight;
-    // to the right of the pointer, so the card never covers what it describes; flip left at the edge
-    const left = cx + 24 + w < innerWidth - 8 ? cx + 24 : cx - 24 - w;
-    tip.style.left = `${Math.max(8, left)}px`;
-    tip.style.top = `${Math.max(8, Math.min(cy - 40, innerHeight - h - 8))}px`;
-  }
-
-  function showTip(cx: number, cy: number) {
-    if (shopDrag?.moving || shopDrag?.carry || carry) { $('tip').hidden = true; return; }
-    const inst = hover != null ? game.part(hover) : undefined;
-    // the picked part already has its card open beside it
-    if (inst && !(inst.uid === selected && !$('inspect').hidden)) { tipPart(defFor(inst.def), inst, cx, cy, true); return; }
-    const d = hoverDecal !== null && hoverDecal !== selectedDecal ? game.decals[hoverDecal] : undefined;
-    if (d) {
-      const tip = $('tip');
-      tip.className = 'card tipcard';
-      tip.innerHTML = decalCard(d, game.editable);
-      tip.hidden = false;
-      placeTip(cx, cy);
-      return;
-    }
-    if (hoverLedge) {
-      tipPlain('<b>Wall ledge</b>: a ball sliding down the left wall rolls back into the field off it, so where it sits decides where those balls land. Every run puts it somewhere new; drag it up or down the wall to move it (free).', cx, cy);
-      return;
-    }
-    if (hoverDecal !== null && !d && game.decals.length < DECAL_SLOTS && !game.decals[hoverDecal]) {
-      tipPlain('<b>Empty decal slot</b>: beat a boss and pick one of three decals, and it sticks here. One per boss: four by the final boss.', cx, cy);
-      return;
-    }
-    $('tip').hidden = true;
-  }
-  // the scoreboard's numbers explain themselves too
-  for (const el of document.querySelectorAll<HTMLElement>('[data-tip]')) {
-    el.addEventListener('mouseenter', (e) => tipPlain(HUD_TIPS[el.dataset.tip!] ?? '', e.clientX, e.clientY));
-    el.addEventListener('mousemove', (e) => placeTip(e.clientX, e.clientY));
-    el.addEventListener('mouseleave', () => { $('tip').hidden = true; });
-  }
-
-  // ---- keyboard ---------------------------------------------------------------------------------------
-  const GAME_KEYS = new Set(['Space', 'Tab', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter']);
-  addEventListener('keydown', (e) => {
-    const t = e.target as HTMLElement;
-    if (t.tagName === 'INPUT' || t.tagName === 'SELECT') return;
-    audio.unlock();
-    if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyZ' || e.code === 'KeyY')) {
-      e.preventDefault();
-      if (e.code === 'KeyY' || e.shiftKey) doRedo(); else doUndo();
-      return;
-    }
-    if (GAME_KEYS.has(e.code) || Object.values(settings.keys).includes(e.code)) e.preventDefault();
-    if (e.repeat) return;
-    keys.add(e.code);
-    if (e.code === 'KeyZ') nudgePulse = -1;
-    if (e.code === 'KeyX') nudgePulse = 1;
-    if (e.code === 'Tab') game.cashOut();
-    if (e.code === 'Enter' && game.canStart && overlayEl.hidden) startRound();
-    else if (e.code === 'Enter' && !overlayEl.hidden) { if (clearReveal) clearReveal(); else overlayEl.querySelector<HTMLButtonElement>('#btnNext, #btnEndless, #btnAgain')?.click(); }
-    if (e.code === 'KeyM') say(audio.toggleMute() ? 'SOUND OFF. THE SILENCE IS LOUD' : 'SOUND ON');
-    if (e.code === settings.keys.launch && game.mode === 'workshop' && game.sim.ballCount === 0) { game.testBall(); sayKey('start'); }
-    if (e.code === 'KeyR' && game.editable) turn(e.shiftKey ? -1 : 1);
-    if ((e.code === 'Delete' || e.code === 'Backspace') && game.editable && !carry) storeSelected();
-    if (e.code === 'Escape') {
-      if (shopDrag || carry || armed !== null) cancelHold();
-      else if (game.editable && (selected !== null || selectedDecal !== null)) { selected = null; selectedDecal = null; refreshWorkshop(); } // Esc closes the card first
-      else openPause();
-    }
-  });
-  addEventListener('keyup', (e) => keys.delete(e.code));
-  addEventListener('blur', () => keys.clear());
-  document.addEventListener('visibilitychange', () => { if (document.hidden) keys.clear(); });
-  document.addEventListener('click', (e) => { if (e.target instanceof HTMLButtonElement) e.target.blur(); });
-
-  // on-screen controls for touch devices send the same key events the keyboard does
-  const TOUCH: Record<string, keyof Settings['keys']> = { ArrowLeft: 'left', Space: 'launch', ArrowRight: 'right' };
-  for (const b of document.querySelectorAll<HTMLButtonElement>('#touch button')) {
-    const act = TOUCH[b.dataset.key!];
-    const fire = (type: 'keydown' | 'keyup') => dispatchEvent(new KeyboardEvent(type, { code: settings.keys[act] }));
-    b.addEventListener('pointerdown', (e) => { e.preventDefault(); b.setPointerCapture(e.pointerId); fire('keydown'); });
-    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) b.addEventListener(t, () => fire('keyup'));
-  }
-
-  /** The flipper buttons a step ago: a press after the ball clock ran out gets a dead click. */
-  let flipWas = { left: false, right: false };
-  const readInput = (): Input => {
-    const input: Input = {
-      left: keys.has(settings.keys.left),
-      right: keys.has(settings.keys.right),
-      plunge: keys.has(settings.keys.launch),
-      nudge: nudgePulse,
-    };
-    nudgePulse = 0;
-    if (game.sim.timeUp && ((input.left && !flipWas.left) || (input.right && !flipWas.right))) { audio.deadFlip(); renderer.nope(); }
-    flipWas = { left: input.left, right: input.right };
-    return input;
-  };
-
-  // ---- buttons -------------------------------------------------------------------------------------------
-  function startRound() {
-    if (!game.canStart) return;
-    audio.unlock(); game.startRound(); armed = null; selected = null; selectedDecal = null; $('tip').hidden = true; refreshWorkshop(); persist();
-    const boss = game.boss;
-    if (boss) { say(boss.shout); renderer.bigBoiMood('shocked', 2); } else sayKey('start');
-  }
-  $('btnStart').onclick = startRound;
-  $('btnCash').onclick = () => game.cashOut();
-  $('btnTest').onclick = () => { audio.unlock(); game.testBall(); sayKey('start'); };
-  $('btnReset').onclick = () => { openMenu(); menu.askNewGame(); }; // a new run starts with picking its machine
-  $('btnPause').onclick = () => openPause();
-  $('btnSettings').onclick = () => { openPause(); menu.showSettings(); };
-  $('btnReroll').onclick = () => { if (game.reroll()) { sayKey('reroll'); persist(); } else sayKey('broke'); refreshWorkshop(); };
-  // Machine & options (undo, the Test Lab, layout slots, the heatmap, the table's tilt) is a developer's drawer: it
-  // shows only with ?dev in the address, and without it nothing can leave the Test Lab switched on
-  $('machineBox').hidden = !DEV;
-  const sandbox = $('sandbox') as HTMLInputElement;
-  sandbox.checked = game.sandbox;
-  sandbox.onchange = () => {
-    game.sandbox = sandbox.checked;
-    say(sandbox.checked ? 'TEST LAB OPEN. NOTHING HERE COUNTS' : 'BACK TO REAL MONEY');
-    if (!sandbox.checked) game.enforceToolbox();
-    persist();
-    refreshWorkshop();
-  };
-  const gravity = $('gravity') as HTMLInputElement;
-  gravity.value = String(game.layout.gravity);
-  $('gravVal').textContent = gravity.value;
-  for (const ev of ['pointerdown', 'keydown'] as const) gravity.addEventListener(ev, () => game.checkpoint());
-  gravity.oninput = () => { game.setGravity(Number(gravity.value)); $('gravVal').textContent = gravity.value; persist(); };
-
-  // ---- undo / redo, layout slots, heatmap, lab tools ------------------------------------------------
-  const afterHistory = () => {
-    if (selected != null && !game.part(selected)) selected = null;
-    if (armed != null && !game.part(armed)) armed = null;
-    gravity.value = String(game.layout.gravity);
-    $('gravVal').textContent = gravity.value;
-    persist();
-    refreshWorkshop();
-  };
-  function doUndo() { if (game.undo()) { say('UNDONE. TIME IS A FLAT CIRCLE'); afterHistory(); } }
-  function doRedo() { if (game.redo()) { say('REDONE. BOLD'); afterHistory(); } }
-  $('btnUndo').onclick = doUndo;
-  $('btnRedo').onclick = doRedo;
-
-  const heat = $('heat') as HTMLInputElement;
-  heat.onchange = () => { drawState.showHeat = heat.checked; };
-  $('btnHeatClear').onclick = (e) => { e.preventDefault(); game.clearHeat(); };
-
-  const readSlots = (): (Arrangement | null)[] => {
-    try { const v = JSON.parse(store.get(SLOTS) ?? 'null'); if (Array.isArray(v)) return [v[0] ?? null, v[1] ?? null, v[2] ?? null]; } catch { /* ignore */ }
-    return [null, null, null];
-  };
-  function renderSlots() {
-    const slots = readSlots();
-    $('slots').innerHTML = slots.map((sl, i) => `<div class="slot"><span>Layout ${i + 1}: ${sl ? sl.parts.length + ' parts' : 'empty'}</span>
-      <button data-save="${i}">Save</button><button data-load="${i}" ${sl ? '' : 'disabled'}>Load</button></div>`).join('');
-    for (const b of $('slots').querySelectorAll<HTMLButtonElement>('button[data-save]')) {
-      b.onclick = () => {
-        const all = readSlots();
-        all[Number(b.dataset.save)] = game.arrangement();
-        store.set(SLOTS, JSON.stringify(all));
-        $('slotMsg').textContent = `Saved layout ${Number(b.dataset.save) + 1}.`;
-        renderSlots();
-      };
-    }
-    for (const b of $('slots').querySelectorAll<HTMLButtonElement>('button[data-load]')) {
-      b.onclick = () => {
-        const sl = readSlots()[Number(b.dataset.load)];
-        if (!sl) return;
-        const r = game.applyArrangement(sl);
-        $('slotMsg').textContent = `Placed ${r.placed} part${r.placed === 1 ? '' : 's'}${r.missing ? `; ${r.missing} missing (you do not own them, or they no longer fit)` : ''}.`;
-        afterHistory();
-      };
-    }
-  }
-  renderSlots();
-
-  $('labBalls4').onclick = () => { audio.unlock(); game.labBalls(4); };
-  $('labBalls12').onclick = () => { audio.unlock(); game.labBalls(12); };
-  $('labClear').onclick = () => { game.clearBoard(); afterHistory(); };
-  const labUpgrade = $('labUpgrade') as HTMLSelectElement;
-  labUpgrade.innerHTML = DECAL_IDS.map((id) => `<option value="${id}">${KIND_NAMES[DECALS[id].kind]}: ${DECALS[id].name}</option>`).join('');
-  $('labTake').onclick = () => {
-    const id = labUpgrade.value as DecalId;
-    if (game.labDecal(id)) say(`${DECALS[id].name.toUpperCase()} STUCK. FREE. NOTHING COUNTS`);
-    else say(game.apronFree ? 'NOTHING TO AIM THAT AT. OWN A PART FIRST' : 'NO ROOM ON THE APRON. PEEL ONE FIRST');
-    afterHistory();
-  };
-  $('labDrop').onclick = () => { game.labClearDecals(); afterHistory(); };
-  $('labLevelUp').onclick = () => { game.levelAll(1); afterHistory(); };
-  $('labLevelDown').onclick = () => { game.levelAll(-1); afterHistory(); };
-
-  // ---- game event handling -----------------------------------------------------------------------------------
-  const onSimEvent = (ev: SimEvent) => {
-    switch (ev.type) {
-      case 'flipper': audio.flipper(ev.on); break;
-      case 'launch': audio.launch(ev.power); if (ev.power < 62) { sayKey('weakPlunge'); renderer.bigBoiMood('sad', 1.5); } break;
-      case 'drain':
-        audio.drain();
-        if (game.mode === 'round' && game.sim.ballCount === 0) renderer.bigBoiMood('sad', 2.2); // a bad shot: Big Boi is sad
-        if (ev.reason !== 'timeout' && game.mode !== 'workshop') sayKey('drain');
-        break;
-      case 'cashIn':
-        audio.gulp();
-        if (game.mode === 'round') renderer.bigBoiMood('happy', 1.5);
-        break;
-      case 'timeUp':
-        audio.timeUp();
-        renderer.flashDmd();
-        sayKey('clock');
-        if (game.mode === 'round') renderer.bigBoiMood('sad', 2.2);
-        break;
-      case 'nudge': {
-        audio.nudge();
-        renderer.onNudge(ev.dir, ev.tilt);
-        if (ev.tilt > 0.55) renderer.flashDmd();
-        break;
-      }
-      case 'tilt': audio.tilt(); renderer.onTilt(); sayKey('tilt'); renderer.bigBoiMood('sad', 3); break;
-      case 'ballSearch': sayKey('search'); break;
-      case 'rescue': sayKey('rescue'); break;
-      case 'retired': renderer.onRelease(ev.x, ev.y); break;
-      case 'extraBall': sayKey('printed'); renderer.onBigMoment(); audio.printed(); renderer.bigBoiMood('shocked', 1.6); break;
-      case 'partRelease': { const p = game.part(ev.uid); if (p) { renderer.onRelease(p.x, p.y); audio.release(p.def); } break; }
-      case 'ballSaved': {
-        const saver = game.part(ev.uid);
-        if (saver) renderer.onSaved(saver.x, saver.y);
-        sayKey('saved'); renderer.onBigMoment(); audio.saved();
-        break;
-      }
-      case 'partHit': { const p = game.part(ev.uid); if (p) audio.contact(p.def, ev); if (ev.kicked) sayKey('kicked'); break; }
-      default: break;
-    }
-  };
-  const onScore = (s: ScoreEvent) => {
-    renderer.onScore(s);
-    // points fly to the score, coins to the money stack, a rising Mult stamps and flies to the dial: effects point at their consequence
-    if (!simulating) flyers.onScore(s);
-    if (s.multAfter > s.multBefore + 1e-9 && !simulating) {
-      const now = performance.now();
-      if (s.kind === 'bonus' || now - lastStamp > 350) {
-        lastStamp = now;
-        overlay.stamp(`×${s.multAfter.toFixed(2)}`, roleFill(theme, s.def), renderer.toClient(s.x, s.y, 2), () => flyers.multTarget(), s.kind === 'bonus', () => { dial.kick(); flyers.kickMult(); audio.stamp(); });
-      }
-    }
-    // every part has its own voice; a set or a level-up gets a fanfare and a shocked Big Boi
-    if (s.kind === 'bonus') { audio.bonus(s.def, s.label, game.placed.some((p) => p.def === 'strip')); say(s.label ?? 'BONUS!'); renderer.onBigMoment(); renderer.bigBoiMood('shocked', 1.6); }
-    else if (s.zap?.by === 'storm') audio.strike();
-    else if (s.zap?.by === 'fire') audio.hit('keg', s.multAfter, { label: 'FUSE LIT!' }); // a burst of flame: the fuse's hiss
-    else if (s.zap) audio.zap(); // however many parts one coil zaps, one crackle
-    else if (s.spark) audio.tick(); // a spark's touch: a tick, whatever it hit
-    else audio.hit(s.def, s.multAfter, s);
-    // while you play, the display flashes every hit (a zap rides along with the hit that made it, and sparks are too many)
-    if (s.kind === 'hit' && !s.zap && !s.spark && game.mode === 'round') renderer.pop(`+${fmt(s.points)}`);
-    const band = Math.floor(s.multAfter);
-    if (band > lastMultBand) { sayKey('mult', { n: band }); renderer.bigBoiMood('shocked', 1.4); }
-    lastMultBand = band;
-  };
-  const onGame = (g: GameEvent) => {
-    if (g.type === 'goal') { audio.goal(); renderer.onBigMoment(); sayKey('goal'); }
-    if (g.type === 'roundWon') {
-      board.noteBest(game.scorer.score);
-      audio.roundWon(g.runWon);
-      renderer.bigBoiMood('cool', 6);
-      if (g.allDone) { say('YOU BEAT IT ALL. WELL DONE!'); renderer.bigBoiMood('cool', 30); board.noteBest(game.scorer.score); showOverlay('done'); endRun('won'); return; }
-      if (g.runWon) { say('THE FINAL BOSS IS DOWN. YOU WIN. FREE PLAY!'); renderer.bigBoiMood('cool', 30); board.record(game, 'won', game.sandbox); } else sayKey('roundWon');
-      showOverlay(g.runWon ? 'champ' : 'won', g.payout); persist();
-    }
-    if (g.type === 'runOver') { board.noteBest(game.scorer.score); endRun('lost'); sayKey('runOver'); audio.gameOver(); renderer.bigBoiMood('sad', 30); showOverlay('over'); }
-    if (g.type === 'ballEnd') lastMultBand = 1;
-  };
-
-  /** While an end-of-round card is still counting in: call it to skip to the end. */
-  let clearReveal: (() => void) | null = null;
-  /**
-   * The cards at the end of a round, all built the same way: a banner drops in (Big Boi pulling a face beside it),
-   * the score counts up, the rest prints line by line, and the buttons pop up last. A click (or Enter) skips to the end.
-   *  - won: ROUND CLEARED, with the payout, coin by coin
-   *  - champ: the final boss is down, YOU WIN: keep playing (endless, every boss back in the draw) or start again
-   *  - done: round 30, the last of endless, cleared: you beat it all, and the run is over
-   *  - over: GAME OVER: how far along the map you got, your points, what your machine became
-   */
-  function showOverlay(kind: 'won' | 'champ' | 'done' | 'over', payout?: Payout) {
-    overlayEl.hidden = false;
-    overlayEl.onpointerdown = null;
-    clearReveal = null;
-    overlayEl.classList.toggle('full', kind !== 'won');
-    const boss = game.boss, score = game.scorer.score;
-    const colours = ['var(--accent)', 'var(--coin)', 'var(--role-pop-fill)', 'var(--role-lane-fill)', 'var(--glow)'];
-    const confetti = (n: number) => `<div class="cl-confetti" aria-hidden="true">${Array.from({ length: n }, (_, i) => `<i style="left:${(i * 37) % 100}%;--d:${((i * 53) % 90) / 100}s;--x:${((i * 29) % 60) - 30}px;--r:${(i * 97) % 360}deg;background:${colours[i % 5]}"></i>`).join('')}</div>`;
-    const head = (chip: string, title: string, mood: Mood) => `<div class="cl-head"><span class="cl-rays" aria-hidden="true"></span><span class="cl-round disp">${chip}</span><h3 class="cl-title disp">${title}</h3><img class="cl-boi" alt="" src="${boiURL(game.machine, mood)}"></div>`;
-    const scoreRow = `<div class="cl-score"><b class="disp" id="clScore">0</b><span>of ${fmt(game.scorer.goal)}</span></div>`;
-    const stats = (items: [string | number, string][]) => `<div class="stats cl-step">${items.map(([v, l]) => `<span><b>${v}</b><small>${l}</small></span>`).join('')}</div>`;
-    if (kind === 'won' && payout) {
-      overlayEl.innerHTML = `<div class="card clear won">${confetti(28)}${head(`Round ${game.round}`, 'Cleared!', 'cool')}
-        <div class="cl-body">${scoreRow}
-          <div class="cl-lines">${payout.lines.map((l) => `<div class="pay cl-step cl-coin"><span>${l.label}</span><b>+$${l.amount}</b></div>`).join('')}</div>
-          <div class="pay total cl-step cl-total"><span>Total</span><span>$${payout.total}</span></div>
-          <div class="hint cl-step">Cash on hand: <b>$${game.money}</b>. Spend it in the shop.</div>
-          <div class="cl-step cl-btns"><button class="primary disp cl-next" id="btnNext">${game.round % BOSS_EVERY === 0 ? 'Pick a decal' : 'To the workshop'}</button></div>
-          <div class="cl-skip">click to skip</div>
-        </div></div>`;
-      $('btnNext').onclick = () => { overlayEl.hidden = true; overlayEl.onpointerdown = null; game.continueAfterRound(); sayKey(game.pending ? 'upgrade' : 'workshop'); refreshWorkshop(); persist(); };
-    } else if (kind === 'champ') {
-      overlayEl.innerHTML = `<div class="card clear summary win">${confetti(64)}${head('The machine is beaten', 'You win!', 'cool')}
-        <div class="cl-body">${scoreRow}
-          <p class="cl-sub cl-step">${boss?.name ?? 'The final boss'} is down. All ${FINAL_ROUND} rounds, cleared.</p>
-          <div class="roundmap cl-step">${mapSvg(FINAL_ROUND + 1)}</div>
-          ${stats([[FINAL_ROUND, 'rounds cleared'], [fmt(game.runScore), 'total points'], [game.decals.length, 'decals']])}
-          <div class="btnrow cl-step cl-btns"><button class="primary disp cl-next" id="btnEndless">Keep playing (endless)</button><button class="disp" id="btnAgain">New run</button></div>
-          <div class="cl-skip">click to skip</div>
-        </div></div>`;
-      $('btnEndless').onclick = () => { overlayEl.hidden = true; overlayEl.onpointerdown = null; game.continueAfterRound(); sayKey(game.pending ? 'upgrade' : 'workshop'); refreshWorkshop(); persist(); };
-      $('btnAgain').onclick = () => { overlayEl.hidden = true; overlayEl.onpointerdown = null; openMenu('picker'); };
-    } else if (kind === 'done') {
-      overlayEl.innerHTML = `<div class="card clear summary win">${confetti(80)}${head(`Round ${game.round}`, 'You beat it all', 'cool')}
-        <div class="cl-body">${scoreRow}
-          <p class="cl-sub cl-step">Every round there is, cleared: the final boss and all of endless. Well done!</p>
-          ${stats([[game.round, 'rounds cleared'], [fmt(game.runScore), 'total points'], [game.decals.length, 'decals']])}
-          <div class="btnrow cl-step cl-btns"><button class="primary disp cl-next" id="btnAgain">New run</button><button class="disp" id="btnToMenu">Main menu</button></div>
-          <div class="cl-skip">click to skip</div>
-        </div></div>`;
-      $('btnAgain').onclick = () => { overlayEl.hidden = true; overlayEl.onpointerdown = null; openMenu('picker'); };
-      $('btnToMenu').onclick = () => { overlayEl.hidden = true; overlayEl.onpointerdown = null; openMenu(); };
-    } else {
-      const short = Math.max(0, game.scorer.goal - score);
-      overlayEl.innerHTML = `<div class="card clear summary lose">${head(`Round ${game.round}`, 'Game over', 'sad')}
-        <div class="cl-body">${scoreRow}
-          <p class="cl-sub cl-step">${fmt(short)} short${boss ? `, against ${boss.name}` : ''}. The machine wins this time.</p>
-          <div class="roundmap cl-step">${mapSvg(game.round)}</div>
-          ${stats([[game.round - 1, 'rounds cleared'], [fmt(game.runScore), 'total points'], [game.placed.length, 'parts on the table']])}
-          <div class="btnrow cl-step cl-btns"><button class="primary disp cl-next" id="btnAgain">New run</button><button class="disp" id="btnToMenu">Main menu</button></div>
-          <div class="cl-skip">click to skip</div>
-        </div></div>`;
-      $('btnAgain').onclick = () => { overlayEl.hidden = true; overlayEl.onpointerdown = null; openMenu('picker'); };
-      $('btnToMenu').onclick = () => { overlayEl.hidden = true; overlayEl.onpointerdown = null; openMenu(); };
-    }
-    const card = overlayEl.querySelector<HTMLElement>('.clear')!;
-    const steps = [...card.querySelectorAll<HTMLElement>('.cl-step')];
-    const scoreEl = $('clScore');
-    const timers: number[] = [];
-    let raf = 0;
-    const finish = () => {
-      timers.forEach(clearTimeout);
-      cancelAnimationFrame(raf);
-      scoreEl.textContent = fmt(score);
-      for (const el of steps) el.classList.add('on');
-      card.classList.add('done');
-      clearReveal = null;
-    };
-    clearReveal = finish;
-    // the score counts up (slower, with a sigh, when the run is lost)
-    const t0 = performance.now(), countFor = kind === 'over' ? 1300 : 900;
-    const count = (now: number) => {
-      const u = Math.min(1, (now - t0) / countFor);
-      scoreEl.textContent = fmt(score * (1 - Math.pow(1 - u, 3)));
-      if (u < 1) raf = requestAnimationFrame(count);
-    };
-    raf = requestAnimationFrame(count);
-    // then the rest prints, a line at a time: a coin for each payout line, a stamp for the total; the buttons pop up last
-    let coin = 0;
-    steps.forEach((el, i) => {
-      const last = el.classList.contains('cl-btns');
-      timers.push(window.setTimeout(() => {
-        el.classList.add('on');
-        if (el.classList.contains('cl-coin')) audio.tally(coin++);
-        else if (el.classList.contains('cl-total')) audio.buy();
-        else if (!last) audio.print(1);
-        if (last) { card.classList.add('done'); clearReveal = null; }
-      }, countFor + 150 + i * (kind === 'won' ? 280 : 340) + (last ? 200 : 0)));
-    });
-    overlayEl.onpointerdown = (e) => { if (clearReveal) { e.preventDefault(); clearReveal(); } };
-  }
-
-  // ---- HUD ------------------------------------------------------------------------------------------------------
-  /** The one big button: PLAY ROUND while you build (locked while an upgrade is owed). */
-  function updateStepper() {
-    const play = game.mode !== 'workshop';
-    const owed = game.pending !== null;
-    const start = $('btnStart') as HTMLButtonElement;
-    start.hidden = play;
-    start.disabled = owed;
-    start.title = owed ? 'Pick an upgrade (or skip it) first' : '';
-    start.classList.toggle('ready', !owed && game.inventory.length === 0);
-  }
-
-  /** The run as a map: fifteen stops on a winding path, every third a boss (bigger); here is lit, behind is grey. */
-  function mapSvg(round: number) {
-    const N = 15, first = Math.floor((round - 1) / N) * N + 1, W = 260, H = 34;
-    const pts = Array.from({ length: N }, (_, i) => [10 + ((W - 20) * i) / (N - 1), H / 2 + Math.sin(i * 0.95 + 0.4) * 6]);
-    const seg = (a: number, b: number, style: string) => `<polyline points="${pts.slice(a, b + 1).map((q) => q.join(',')).join(' ')}" style="fill:none;${style}"/>`;
-    const here = round - first;
-    const o = [seg(0, Math.max(0, here), 'stroke:var(--paper-dim);stroke-width:3;stroke-linecap:round;stroke-linejoin:round'),
-      seg(Math.max(0, here), N - 1, 'stroke:var(--faint);stroke-width:2.2;stroke-dasharray:2 5;stroke-linecap:round')];
-    pts.forEach(([x, y], i) => {
-      const boss = (first + i) % BOSS_EVERY === 0, r = boss ? 8.5 : 5;
-      const fill = i < here ? 'var(--paper-dim)' : i === here ? 'var(--accent)' : 'var(--paper)';
-      const line = i < here ? 'var(--faint)' : 'var(--ink)';
-      if (i === here) o.push(`<circle cx="${x}" cy="${y}" r="${r + 4.5}" style="fill:none;stroke:var(--accent);stroke-width:2;opacity:.45"/>`);
-      o.push(`<circle cx="${x}" cy="${y}" r="${r}" style="fill:${fill};stroke:${line};stroke-width:${boss ? 2.4 : 1.8}"/>`);
-      if (boss) o.push(`<circle cx="${x}" cy="${y}" r="2.6" style="fill:${i < here ? 'var(--faint)' : i === here ? 'var(--paper)' : 'var(--ink)'}"/>`);
-    });
-    return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${o.join('')}</svg>`;
-  }
-  let mapKey = '';
-  function renderMap() {
-    const key = `${game.round}|${theme.id}`;
-    if (key === mapKey) return;
-    mapKey = key;
-    $('roundMap').innerHTML = mapSvg(game.round);
-  }
-
-  let keysKey = '';
-  /** The controls, in one short line under the table: what the keys do right now. */
-  function updateKeys() {
-    const mode = game.mode === 'workshop' ? 'build' : 'play';
-    const bound = settings.keys, key = `${mode}|${bound.left}|${bound.right}|${bound.launch}`;
-    if (key === keysKey) return;
-    keysKey = key;
-    const k = (key: string, what: string) => `<kbd>${key}</kbd><span>${what}</span>`;
-    $('keys').innerHTML = mode === 'play'
-      ? [k(keyLabel(bound.left), ''), k(keyLabel(bound.right), 'flippers'), k(keyLabel(bound.launch), 'shoot'), k('Z', ''), k('X', 'nudge'), k('Tab', 'cash out'), k('Esc', 'pause'), k('P', 'feedback')].join(' ')
-      : [k('Enter', 'play round'), k(keyLabel(bound.launch), 'test ball'), k('R', 'rotate'), k('Del', 'to toolbox'), k('Ctrl+Z', 'undo'), k('Esc', 'pause'), k('P', 'feedback')].join(' ');
-  }
-
-  let ballsKey = '';
-  let receiptScorer: unknown = null;
-  let receiptOrder: PartId[] = [];
-  function updateBalls(inRound: boolean) {
-    const key = inRound ? `${game.ballsLeft}/${game.ballsPerRound}` : 'inf';
-    if (key === ballsKey) return;
-    ballsKey = key;
-    const tray = $('ballTray');
-    tray.classList.toggle('inf', !inRound);
-    if (!inRound) { tray.textContent = 'FREE'; $('balls').textContent = 'PRACTICE'; return; }
-    const ball = iconURL('ball', 24, 24);
-    tray.innerHTML = Array.from({ length: game.ballsPerRound }, (_, i) => (i < game.ballsLeft ? `<img alt="" src="${ball}">` : '<i></i>')).join('');
-    $('balls').textContent = `${Math.max(0, game.ballsLeft)} LEFT`;
-  }
-
-  /** The mark of the last tick of the ball clock's countdown (null outside its last 10 s). */
-  let tickMark: number | null = null;
-  /** The ball clock's last 10 s tick, twice a second in the last 3; each tick kicks the clock's bar. */
-  function countdown(left: number | null) {
-    if (game.mode !== 'round' || left === null || game.sim.timeUp || left > 10) { tickMark = null; return; }
-    const mark = left > 3 ? Math.ceil(left) : Math.ceil(left * 2) / 2;
-    if (mark === tickMark || mark <= 0) return;
-    tickMark = mark;
-    if (simulating) return;
-    audio.clockTick(mark);
-    if (mark === 10) sayKey('hurry');
-    const box = $('clockBox');
-    box.classList.remove('beat');
-    void box.offsetWidth; // restart the kick
-    box.classList.add('beat');
-  }
-
-  function updateHud(dt: number) {
-    const sc = game.scorer;
-    const inRound = game.mode === 'round' || game.mode === 'roundEnd' || game.mode === 'runOver';
-    // the scoreboard says which half of the loop you are in: the workshop (buy and place), or play
-    const playing = game.mode !== 'workshop';
-    // the music gets going while a round is played, more so as the goal gets close
-    audio.setIntensity(game.mode === 'round' ? 0.55 + 0.45 * Math.min(1, sc.score / Math.max(1, sc.goal)) : 0);
-    $('phaseTitle').textContent = playing ? 'PLAY' : 'WORKSHOP';
-    document.body.classList.toggle('playing', playing);
-    odometer.set(Math.round(flyers.shownScore)); // the drums count the points in as they land
-    renderer.idle(playing ? fmt(sc.score) : `ROUND ${game.round}  GOAL ${fmt(goalFor(game.round))}`);
-    $('mult').textContent = `×${sc.mult.toFixed(2)}`;
-    $('mult').classList.toggle('hot', sc.mult >= 2);
-    dial.set(sc.mult, theme);
-    const money = game.money + (inRound ? sc.money : 0) - flyers.coinsInFlight;
-    $('shopMoney').textContent = game.sandbox ? '$∞' : `$${Math.max(0, money)}`;
-    renderMap();
-    const goal = inRound ? sc.goal : goalFor(game.round);
-    $('goal').textContent = fmt(goal);
-    $('toGo').textContent = inRound ? (sc.goalReached ? 'GOAL HIT!' : `${fmt(Math.max(0, goal - sc.score))} to go`) : 'next round';
-    $('goalFill').style.width = inRound ? `${Math.min(100, (sc.score / goal) * 100)}%` : '0%';
-    $('goalFill').parentElement!.classList.toggle('hit', inRound && sc.goalReached);
-    flyers.hud({ round: sc, score: sc.score, mult: sc.mult, theme });
-    updateBalls(inRound);
-    $('tiltFill').style.width = `${Math.min(100, game.sim.tiltMeter * 100)}%`;
-    $('tiltFill').classList.toggle('danger', game.sim.tiltMeter > 0.55 || game.sim.tilted);
-    const clock = game.sim.clockLeft;
-    $('clockBox').hidden = game.mode !== 'round';
-    $('clockBox').classList.toggle('up', game.sim.timeUp);
-    countdown(clock);
-    $('clockSec').textContent = game.sim.timeUp ? 'TIME!' : clock === null ? `${game.sim.clockTotal} s` : `${Math.ceil(clock)} s`;
-    $('clockFill').style.width = `${clock === null ? 100 : (clock / game.sim.clockTotal) * 100}%`;
-    $('clockFill').classList.toggle('low', clock !== null && clock < 10);
-    updateStepper();
-    updateKeys();
-    const cash = $('btnCash') as HTMLButtonElement;
-    cash.hidden = game.mode !== 'round';
-    cash.disabled = !(game.mode === 'round' && sc.goalReached);
-    ($('btnUndo') as HTMLButtonElement).disabled = !game.canUndo;
-    ($('btnRedo') as HTMLButtonElement).disabled = !game.canRedo;
-    if (game.sandbox && !DEV) { game.sandbox = false; game.enforceToolbox(); } // an old save from the Test Lab
-    $('labTools').hidden = !game.sandbox;
-    document.body.classList.toggle('still', calm || game.sim.tilted);
-
-    ledgerTimer += dt;
-    if (ledgerTimer > 0.12) {
-      ledgerTimer = 0;
-      // the receipt groups the ledger by part type, in the order they first scored, so it prints downwards:
-      // it feeds out at the start of a round, and each new line feeds out after the last
-      if (game.scorer !== receiptScorer) {
-        receiptScorer = game.scorer;
-        receiptOrder = [];
-        $('ledger').querySelector('tbody')!.innerHTML = '';
-        if (game.mode === 'round') { const w = $('ledgerBox'); w.classList.remove('feed'); void w.offsetWidth; w.classList.add('feed'); audio.print(3); }
-      }
-      const groups = new Map<PartId, { n: number; points: number; money: number }>();
-      for (const r of sc.ledgerRows()) {
-        const g = groups.get(r.def) ?? { n: 0, points: 0, money: 0 };
-        g.n++; g.points += r.points; g.money += r.money;
-        groups.set(r.def, g);
-      }
-      const fresh = [...groups.keys()].filter((id) => !receiptOrder.includes(id));
-      if (fresh.length) { receiptOrder.push(...fresh); audio.print(fresh.length); }
-      const body = $('ledger').querySelector('tbody')!;
-      if (!receiptOrder.length) body.innerHTML = '';
-      // rows are kept and updated in place, so a line feeds out once and then just counts up
-      for (const id of receiptOrder) {
-        const g = groups.get(id);
-        if (!g) continue;
-        let tr = body.querySelector<HTMLTableRowElement>(`tr[data-id="${id}"]`);
-        if (!tr) {
-          tr = document.createElement('tr');
-          tr.dataset.id = id;
-          tr.className = 'new';
-          tr.innerHTML = `<td class="name"><i style="background:${roleVar(id)}"></i><span></span></td><td class="pts"></td>`;
-          body.appendChild(tr);
-        }
-        const name = id === 'lane' ? `Lanes ${theme.laneWord}` : `${PARTS[id].name}${g.n > 1 ? ` ×${g.n}` : ''}`;
-        const pts = `${g.money ? `$${g.money} · ` : ''}${fmt(g.points)}`;
-        const [nameEl, ptsEl] = [tr.querySelector('span')!, tr.querySelector<HTMLElement>('.pts')!];
-        if (nameEl.textContent !== name) nameEl.textContent = name;
-        if (ptsEl.textContent !== pts) ptsEl.textContent = pts;
-      }
-      const rows = receiptOrder.filter((id) => groups.has(id)).map((id) => [id, groups.get(id)!] as const);
-      $('ledgerEmpty').hidden = rows.length > 0;
-      $('ledger').hidden = rows.length === 0;
-      $('ledgerTotal').textContent = fmt(rows.reduce((a, [, g]) => a + g.points, 0));
-      if (game.editable && selected != null && $('selLive')) {
-        const inst = game.part(selected);
-        if (inst) $('selLive').innerHTML = liveLine(inst);
-      }
-    }
-  }
-
-  // ---- Big Boi's tour (src/ui/tutorial.ts): what is where, never what to do ----------------------------------------
-  /** The screen box around a patch of the table, from its floor up to height z. */
-  const tableBox = (x0: number, y0: number, x1: number, y1: number, z = 0): Box[] => {
-    const pts = [x0, x1].flatMap((x) => [y0, y1].flatMap((y) => [renderer.toClient(x, y, 0), renderer.toClient(x, y, z)]));
-    const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
-    return [{ x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) }];
-  };
-  const partBox = (uid: number): Box[] => {
-    const p = game.part(uid);
-    if (!p?.placed) return [];
-    const r = footprint(PARTS[p.def]);
-    return tableBox(p.x - r, p.y - r, p.x + r, p.y + r, 1).map((b) => ({ ...b, round: true }));
-  };
-  const tour = new Tutorial({
-    // the Big Boi in the middle of the table does the talking: the bubbles come out of him, and he pulls the faces
-    speaker: () => {
-      const p = game.placed.find((q) => q.def === 'mega');
-      if (!p) return null;
-      const r = footprint(PARTS.mega);
-      return tableBox(p.x - r, p.y - r, p.x + r, p.y + r, 1.9)[0];
-    },
-    face: (m) => renderer.bigBoiMood(m ?? 'happy', m ? 600 : 0),
-    talk: () => audio.talk(),
-    pop: () => audio.pickUp(),
-  });
-  /** Big Boi still has one thing to say after the tour: about the first part you put on the table. */
-  let partTip = false;
-  function startTour() {
-    store.set(TUTORIAL_KEY, '1');
-    partTip = true;
-    const k = settings.keys, n = game.inventory.length;
-    const { L, R } = FLIPPER_PIVOTS;
-    const steps: Step[] = [
-      { say: "Hey, welcome back! I haven't seen you in a while. Let me remind you how things go.", mood: 'cool' },
-      { say: 'This is your <b>route</b>: 15 rounds to clear, each with a bigger goal. Some of them have their own nasty rules. Those are the <b>bosses</b>, and this box warns you which one is next.', at: () => [...around('#roundMap'), ...around('#bossBox')], scroll: '#roundMap' },
-      { say: 'This is the <b>score</b> to beat. It grows every round.', at: () => around('#score', '#left .goalrow', '#left .tube'), scroll: '#score' },
-      { say: `This is your <b>toolbox</b>. Right now it holds ${n} bumper${n === 1 ? '' : 's'}. Press one, then press the table to put it there.`, at: () => around('#invWrap'), scroll: '#invWrap' },
-      { say: `Moving parts is <b>free</b> while you set up, before round 1: shoot some test balls and shuffle things around. Once the round starts, every move costs <b>$${UPKEEP.move}</b>.`, mood: 'cool', at: () => around('#invWrap'), scroll: '#invWrap' },
-      { say: 'This is your <b>money</b>. Every round you clear pays, every ball you did not need pays extra, and some parts cough up coins when you hit them.', at: () => around('#right .money'), scroll: '#right .moneyrow' },
-      { say: 'This is the <b>shop</b>. After every round you can buy new parts for the machine here.', at: () => around('#shopBox'), scroll: '#shopBox' },
-      {
-        say: `These are your <b>flippers</b>: <kbd>${keyLabel(k.left)}</kbd> and <kbd>${keyLabel(k.right)}</kbd>. Hold <kbd>${keyLabel(k.launch)}</kbd> to pull the plunger, let go to shoot. Until the round starts, balls are free: shoot as many as you like.`,
-        at: () => [...tableBox(L.x - 1, L.y - 2.4, R.x + 1, L.y + 1, 0.5), ...tableBox(LANE_WALL_X, 0, TABLE_W, 7, 0.5)], scroll: '#stage',
-      },
-      { say: `When you're ready, hit <b>Play Round</b>. Then it counts: ${game.ballsPerRound} balls to reach the goal.`, at: () => around('#btnStart'), scroll: '#actions' },
-      {
-        say: 'During the round this turns into <b>Cash Out</b>. Once the goal is hit you can bank the round any time: handy if a ball gets stuck, or you just want out.',
-        at: () => around('#btnCash'), scroll: '#actions',
-        enter: () => document.body.classList.add('tut-cash'), leave: () => document.body.classList.remove('tut-cash'),
-      },
-      { say: 'Ball stuck anyway? Shove the table with <kbd>Z</kbd> and <kbd>X</kbd>. Gently! Shove too hard and this fills up: <b>TILT</b>. Lights out, flippers dead, and I sulk.', mood: 'sad', at: () => around('#left .gauge[data-tip="tilt"]'), scroll: '#tiltFill' },
-      { say: "That's the tour! I'll be right here in the middle, watching the ball.", mood: 'cool' },
-    ];
-    tour.start(steps, (skipped) => { if (skipped) partTip = false; });
-  }
-  function placedTip(uid: number) {
-    if (!partTip || tour.open) return;
-    partTip = false;
-    tour.start([
-      { say: 'Nice spot! Press any part on the table to open its card: what it pays, a dial to tune it (like how hard it bounces the ball), and buttons to move it, store it or get rid of it.', at: () => [...partBox(uid), ...around('#inspect')] },
-      { say: "That's all from me. Good luck!", mood: 'cool' },
-    ]);
-  }
-
-  // ---- menus: settings, the scoreboard, pause, the main menu -------------------------------------------------------
-  function applySettings(s: Settings) {
-    settings = s;
-    saveSettings(store, s);
-    audio.setVolumes(s.music, s.sfx);
-    renderer.setQuality(s.quality === 'low');
-    setFlyEffects(s.quality !== 'low'); // low graphics: the score and coins count up in place
-    if (s.calm !== calm) setCalm(s.calm);
-    keysKey = '';
-  }
-
-  const board = new Scoreboard(store, hasRun);
-  const savedRun = (): RunSave | null => (hasRun ? parseRun(store.get(STORE) ?? '') : null);
-  /** The run ends: onto the scoreboard, and the save is cleared. The live game, or (behind the menu) the one in storage. */
-  function endRun(result: RunResult) {
-    if (!hasRun) return;
-    if (attract.on) {
-      const run = savedRun();
-      if (run) board.record(sourceOfSave(run), result, run.sandbox);
-    } else {
-      // a round in play counts what it has scored so far
-      const live = game.mode === 'round' ? game.scorer.score : 0;
-      board.noteBest(live);
-      board.record({ machine: game.machine, round: game.round, mode: game.mode, runScore: game.runScore + live, won: game.won, decals: game.decals, placed: game.placed, layout: game.layout }, result, game.sandbox);
-    }
-    board.endRun();
-    store.del(STORE);
-    hasRun = false;
-  }
-  /** After a run is started or loaded: the controls that mirror it. */
-  function afterRunChange() {
-    sandbox.checked = game.sandbox;
-    gravity.value = String(game.layout.gravity);
-    $('gravVal').textContent = gravity.value;
-    armed = selected = null;
-    selectedDecal = null;
-    keysKey = '';
-    refreshWorkshop();
-  }
-
-  /** The main menu (or the machine picker): the game hides and the attract table plays behind. The run stays saved. */
-  function openMenu(screen: 'main' | 'picker' = 'main') {
-    if (!attract.on) {
-      // a payout still on screen is taken on the way out, so the save is the next round's workshop
-      if (hasRun && game.mode === 'roundEnd' && game.payout) { game.continueAfterRound(); persist(); }
-      if (hasRun && game.mode === 'workshop') persist();
-      if (shopDrag || carry || armed !== null) cancelHold();
-      overlayEl.hidden = true;
-      clearReveal = null;
-      $('tip').hidden = true;
-      $('inspect').hidden = true;
-      selected = null;
-      selectedDecal = null;
-      keys.clear();
-      attract.start(theme.id);
-      say('BIG BOI. PINBALL DESIGNER');
-      dmdClock = 0;
-    }
-    if (screen === 'picker') menu.showPicker(); else menu.showMain();
-  }
-  function openPause() {
-    if (menu.open || attract.on) return;
-    if (shopDrag || carry || armed !== null) cancelHold();
-    keys.clear();
-    $('tip').hidden = true;
-    menu.showPause();
-  }
-
-  // the attract table's display: its score, and now and then a line
-  let dmdClock = 0, dmdLine = 0;
-  function attractDmd(dt: number) {
-    renderer.idle(game.scorer.score > 0 ? fmt(game.scorer.score) : 'BIG BOI');
-    if ((dmdClock += dt) < 9) return;
-    dmdClock = 0;
-    const best = board.records[0];
-    const lines = ['PRESS START', best ? `YOUR BEST ${fmt(best.score)}` : 'BUILD IT. BREAK IT.', 'BIG BOI. PINBALL DESIGNER', 'DEMO MODE'];
-    say(lines[dmdLine++ % lines.length]);
-  }
-  const IDLE_DRAW: DrawState = { ghost: null, selectedUid: null, hoverUid: null, showHeat: false, hoverDecal: null, ledge: null };
-
-  const menu = new Menu({
-    savedRun: (): SavedRunInfo | null => { const r = savedRun(); return r ? { machine: r.machine ?? 'factory', round: r.round, money: r.money, won: !!r.won } : null; },
-    newGame: (id, tutorial) => {
-      audio.unlock();
-      if (savedRun()) endRun('abandoned');
-      pickTheme(id);
-      partTip = false;
-      if (tutorial) startTour();
-    },
-    tutorialDefault: () => store.get(TUTORIAL_KEY) !== '1',
-    resume: () => {
-      const run = savedRun();
-      if (!run) { menu.showMain(); return; }
-      audio.unlock();
-      attract.stop();
-      menu.close();
-      game.load(run, themeById(store.get(THEME_KEY))?.id);
-      applyTheme(themeById(game.machine) ?? FACTORY);
-      afterRunChange();
-      say(`WELCOME BACK. ROUND ${game.round}`);
-    },
-    unpause: () => { menu.close(); last = performance.now(); },
-    quit: () => { menu.close(); openMenu(); },
-    abandon: () => { const live = !attract.on; endRun('abandoned'); if (live) openMenu(); else menu.showMain(); },
-    records: () => board.records,
-    thumb: (r) => {
-      const t = themeById(r.machine) ?? FACTORY;
-      const decals = Array.from({ length: DECAL_SLOTS }, (_, i) => { const d = r.decals[i]; return d ? { look: DECALS[d].look, rarity: DECALS[d].rarity } : null; });
-      return renderer.tableShot(r.parts, 220, 456, { theme: t, ledge: r.ledge, decals }).toDataURL();
-    },
-    bigBoi: (id, mood = 'happy') => boiURL(id, mood),
-    poke: () => { audio.unlock(); audio.poke(); say(['OI!', 'HEY. WATCH THE PAINT', 'THAT TICKLES', 'BIG BOI SAYS HI', 'POKE ME AGAIN. I DARE YOU'][Math.floor(Math.random() * 5)]); },
-    settings: () => settings,
-    setSettings: (s) => { audio.unlock(); applySettings(s); },
-    wake: () => audio.unlock(),
-    library: () => library,
-    libIcon,
-    librarySeen: () => { library.seen = Date.now(); store.set(LIBRARY_KEY, JSON.stringify(library)); },
-    machine: () => theme.id as MachineId,
-    feedback: () => feedback.show(),
-  });
-
-  // ---- main loop ------------------------------------------------------------------------------------------------
-  let acc = 0;
-  let last = performance.now();
-  let frames = 0, fpsClock = 0, bulbClock = 0, bulbPhase = 0;
-  // Test hooks (used by tools/smoke.cjs): drive the sim deterministically instead of in real time.
-  let frozen = false;
-  /** True while a test hook runs many seconds of sim in one go: no effects fly to the HUD then. */
-  let simulating = false;
-  const debug = {
-    game, keys, renderer, flyers, fps: 0, steps: 0,
-    freeze(v = true) { frozen = v; },
-    /** Run `seconds` of sim time with the bot at the controls, drawing at 60 fps of sim time (fx: let points and coins fly). */
-    advance(seconds: number, seed = 1, skill = 0.9, fx = false) {
-      const bot = new Bot(seed, skill);
-      const frames = Math.round(seconds * 60);
-      simulating = !fx;
-      try {
-        for (let f = 0; f < frames; f++) {
-          for (let i = 0; i < 4; i++) stepOnce(bot.decide(game.sim));
-          renderer.draw(game, 1 / 60, drawState);
-          updateHud(1 / 60);
-        }
-      } finally { simulating = false; }
-    },
-    /** Pure physics cost: ms per step with `balls` balls dropped in, no drawing (balls drain as they would in play). */
-    bench(steps: number, balls: number) {
-      game.toWorkshop();
-      for (let i = 0; i < balls; i++) game.sim.addBall(4 + (i % 12) * 1.1, 30 + Math.floor(i / 12) * 1.1, (i % 5) - 2, -3);
-      const bot = new Bot(3, 0.9);
-      const t0 = performance.now();
-      let minBalls = balls;
-      for (let i = 0; i < steps; i++) {
-        game.sim.step(bot.decide(game.sim));
-        minBalls = Math.min(minBalls, game.sim.ballCount);
-      }
-      return { msPerStep: (performance.now() - t0) / steps, ballsAtEnd: game.sim.ballCount, minBalls };
-    },
-    /** Client pixels of a sim point on the table (through the tip and the nudge). */
-    toScreen: (x: number, y: number, z = 0) => renderer.toClient(x, y, z),
-    /** Average ms per renderer.draw() over n frames of the current state. */
-    probe: (n = 60) => renderer.probe(game, drawState, n),
-    menu: () => menu,
-    attract: () => attract.on,
-    /** Run `seconds` of the attract table (real time is too slow in a headless browser). */
-    demo(seconds: number) {
-      for (let f = 0; f < Math.round(seconds * 60); f++) { attract.step(1 / 60); renderer.draw(game, 1 / 60, IDLE_DRAW); }
-    },
-    theme: (id: string) => pickTheme(id),
-    /** Put a new run's starting bumpers from the toolbox onto their old spots, settled in (moving them costs again), for checks written for that start. */
-    seatStarters() { for (const p of starterLayout().parts) if (!p.fixed && game.place(p.uid, p.x, p.y)) delete game.part(p.uid)!.loose; refreshWorkshop(); },
-    refresh: () => refreshWorkshop(),
-  };
-  (window as unknown as { __pinball: typeof debug }).__pinball = debug;
-
-  function stepOnce(input: Input) {
-    const res = game.step(input);
-    for (const ev of res.sim) onSimEvent(ev);
-    for (const s of res.score) onScore(s);
-    for (const g of res.game) onGame(g);
-    debug.steps++;
-  }
-
-  renderer.app.ticker.add(() => {
-    const now = performance.now();
-    const dt = Math.min(0.05, (now - last) / 1000);
-    last = now;
-    if (attract.on) {
-      audio.setIntensity(0);
-      attract.step(dt);
-      attractDmd(dt);
-      renderer.draw(game, dt, IDLE_DRAW);
-      bulbClock += dt;
-      if (!calm && bulbClock > 0.35) { bulbClock = 0; chase(document, ++bulbPhase); }
-      frames++;
-      return;
-    }
-    if (menu.paused || feedback.open) { acc = 0; renderer.draw(game, 0, drawState); return; }
-    acc += dt;
-    let n = 0;
-    while (!frozen && acc >= DT && n < 24) {
-      stepOnce(readInput());
-      acc -= DT;
-      n++;
-    }
-    if (n === 24) acc = 0;
-
-    drawState.selectedUid = game.editable ? selected : null;
-    drawState.hoverUid = hover;
-    drawState.hoverDecal = hoverDecal;
-    drawState.ledge = game.editable && (ledgeDrag || hoverLedge)
-      ? { y: ledgeDrag?.y ?? game.layout.ledge ?? LEDGE.default, valid: !ledgeDrag || canPlaceLedge(game.layout, ledgeDrag.y), moving: !!ledgeDrag }
-      : null;
-    const armedPart = armed != null ? game.part(armed) : undefined;
-    const ptr = (id: PartId) => (isDecor(id) ? pointerDecor : pointer);
-    const sp = shopDrag ? ptr(shopDrag.id) : null, ap = armedPart ? ptr(armedPart.def) : null;
-    const spread = shopDrag && sp ? packPreview(shopDrag, sp) : undefined;
-    drawState.ghost = game.editable && (shopDrag?.moving || shopDrag?.carry) && sp
-      ? {
-        def: shopDrag.id, x: sp.x, y: sp.y, angle: PARTS[shopDrag.id].rotatable ? shopDrag.angle : 0,
-        valid: game.canDropAt(shopDrag.id, sp.x, sp.y) && spread !== null, pack: spread?.table,
-      }
-      : game.editable && armedPart && ap
-        ? { def: armedPart.def, x: ap.x, y: ap.y, angle: armedPart.angle, valid: game.canDropAt(armedPart.def, ap.x, ap.y) }
-        : null;
-    // the pieces of a pack that will find no room on the table: the toolbox says how many are coming its way
-    const incoming = drawState.ghost && spread ? spread.toolbox : 0;
-    $('inventoryBox').classList.toggle('incoming', incoming > 0);
-    const tag = $('toolIncoming');
-    tag.hidden = !incoming;
-    if (incoming) tag.textContent = `+${incoming} HERE`;
-    renderer.draw(game, dt, drawState);
-    updateHud(dt);
-    placeInspect();
-    // the marquee bulbs chase (they hold still in Calm mode)
-    bulbClock += dt;
-    if (!calm && bulbClock > 0.35) { bulbClock = 0; chase(document, ++bulbPhase); }
-
-    frames++;
-    fpsClock += dt;
-    if (fpsClock >= 1) { debug.fps = Math.round(frames / fpsClock); frames = 0; fpsClock = 0; }
-  });
-
-  makeBulbs(document);
-  applySettings(settings);
-  applyTheme(theme);
-  renderer.draw(game, 0, drawState);
-  openMenu();
 }
-
-// the page is shown once the main menu is up (or, if loading failed, as it is)
-void main().finally(() => document.body.classList.remove('booting'));
+function paint(): void {
+  if (v.stale) { v.stale = false; paintBack(); }
+  v.begin();
+  if (screen === "title") { const at = cabAt(); c.save(); c.translate(at.x, at.y); c.scale(at.k, at.k); live.draw(); c.restore(); const L = v.lay; if (!L.portrait) drawGlass(); v.scaled(L.portrait ? Math.min(1.12, L.h / 1500) : 1, drawTitle); }
+  if (screen === "choose") drawChoose(); if (screen === "book") drawBook(); if (screen === "game") drawGame();
+  if (pause) v.scaled(big(), drawPause); if (ask) v.scaled(big(), drawAsk);
+  if (toast.t < 1.8) { const L = v.lay, y = L.portrait ? L.h * 0.42 : 480; c.globalAlpha = Math.min(1, (1.8 - toast.t) * 4); v.title(toast.text, L.w / 2, y - Math.min(20, toast.t * 90), 32, C.white); c.globalAlpha = 1; }
+  root.style.cursor = carry || grab ? "grabbing" : v.hot() ? (v.hot()!.drag ? "grab" : "pointer") : "default";
+}
+function frame(now: number): void {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; const t0 = performance.now(); step(dt); paint(); stats.ms += (performance.now() - t0 - stats.ms) * 0.05; stats.frames++; requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+// for the smoke test and for looking at a given moment of the game
+Object.assign(window, { __ready: true, __game: { get run() { return run; }, get live() { return live; }, get screen() { return screen; }, v, stats, start, go, step, fy: () => FY, shop: (k = 1) => { shopOpen = k > 0; shopK = k; }, play: goPlay, setTab: (i: number) => { bookTab = i; bookPick = ""; }, touch: () => { v.stale = true; } } });

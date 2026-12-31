@@ -1,0 +1,56 @@
+{
+  "expected": 6,
+  "sittings": [
+    {
+      "youGet": "the game changed the way your playtest says",
+      "decisions": [
+        {
+          "card": "Play: play three rounds of the new Big Boi and say what felt right and what felt wrong"
+        },
+        {
+          "card": "Approve: add \"no squishing\" and \"the table owns the screen\" to the game kit, for every game"
+        }
+      ],
+      "decidedForYou": [
+        {
+          "what": "Theme",
+          "choice": "Every part is a tiny shop made out of an everyday object: a soda can, a teapot, a toaster, a camera"
+        },
+        {
+          "what": "Big Boi",
+          "choice": "A different animal on each table: a hamster, a frog and a bear"
+        },
+        {
+          "what": "Length of a run",
+          "choice": "12 rounds with a boss every third round. It was 15 rounds"
+        },
+        {
+          "what": "Amount of content",
+          "choice": "27 parts, 16 stickers, 7 bosses and 3 tables, all listed in the Part Book from the start"
+        },
+        {
+          "what": "When a round ends",
+          "choice": "It ends as soon as the score reaches the goal. Unused balls pay $1 each"
+        },
+        {
+          "what": "Raising a part",
+          "choice": "Drop a copy on the same part. The top level is 3"
+        },
+        {
+          "what": "The old live game",
+          "choice": "It stays online untouched until you ask for this one to replace it"
+        },
+        {
+          "what": "The old documents",
+          "choice": "They moved to docs/before and nothing in them was deleted"
+        }
+      ],
+      "result": {
+        "kind": "build",
+        "where": "https://claude.ai/artifact/4Q2FUXcLfngawvmrNX645e",
+        "proves": "A run can be played from the title to a loss with a mouse, on a phone screen and on a tablet screen, in a test browser. A bot can win all 12 rounds.",
+        "doesNotProve": "That it is fun, that the goals feel fair to a person, or that the sound is good. No person has played it or heard it."
+      }
+    }
+  ]
+}

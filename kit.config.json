@@ -1,0 +1,11 @@
+{
+  "level": "light",
+  "switches": {},
+  "baseBranch": "main",
+  "playerText": {
+    "dirs": ["content"],
+    "ignoreKeys": ["id", "key", "file", "path", "sprite", "icon", "sound", "type", "kind"],
+    "nameKeys": ["name", "title"]
+  },
+  "crowdedShare": 0.1
+}

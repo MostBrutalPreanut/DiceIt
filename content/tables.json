@@ -1,0 +1,8 @@
+[
+  { "id": "street", "name": "Snack Street", "boi": "Hamster", "n": { "points": 100, "mult": 0.1 },
+    "text": "Each hit on Big Boi pays {points} points and adds {mult} Mult until the ball drains." },
+  { "id": "night", "name": "Night Market", "boi": "Frog", "n": { "points": 100, "times": 5 },
+    "text": "Each hit on Big Boi pays {points} points and lights up one part. Your next hit on the lit part pays {times} times its points." },
+  { "id": "circus", "name": "Pocket Circus", "boi": "Bear", "n": { "points": 100, "need": 5, "jackpot": 1500 },
+    "text": "Each hit on Big Boi pays {points} points. Every {need} hits, Big Boi pays {jackpot} points. That prize grows by {jackpot} until the round ends." }
+]
