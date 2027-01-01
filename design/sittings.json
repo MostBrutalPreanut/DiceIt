@@ -8,7 +8,8 @@
           "card": "Play: play three rounds of the new Big Boi and say what felt right and what felt wrong"
         },
         {
-          "card": "Approve: add \"no squishing\" and \"the table owns the screen\" to the game kit, for every game"
+          "card": "Approve: add \"no squishing\" and \"the table owns the screen\" to the game kit, for every game",
+          "answer": "\"No squishing\" yes, for every game. \"The table owns the screen\" no: not every game has a board, so it stays a rule of Big Boi"
         }
       ],
       "decidedForYou": [
